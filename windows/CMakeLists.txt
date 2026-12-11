@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.15)
 project(school_platform_windows LANGUAGES CXX)
 
-set(BINARY_NAME "school_platform_windows")
+set(BINARY_NAME "zedelearning_offline")
 
 cmake_policy(SET CMP0063 NEW)
 
@@ -80,6 +80,12 @@ if(PLUGIN_BUNDLED_LIBRARIES)
     COMPONENT Runtime)
 endif()
 
+# Copy the native assets provided by the build.dart from all packages.
+set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/windows/")
+install(DIRECTORY "${NATIVE_ASSETS_DIR}"
+   DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+   COMPONENT Runtime)
+
 # Fully re-copy the assets directory on each build to avoid having stale files
 # from a previous install.
 set(FLUTTER_ASSET_DIR_NAME "flutter_assets")
@@ -93,3 +99,9 @@ install(DIRECTORY "${PROJECT_BUILD_DIR}/${FLUTTER_ASSET_DIR_NAME}"
 install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   CONFIGURATIONS Profile;Release
   COMPONENT Runtime)
+
+# Ship media fetched by tool/download_media.py next to the executable.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../offline_media")
+  install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../offline_media/"
+    DESTINATION "${CMAKE_INSTALL_PREFIX}/media" COMPONENT Runtime)
+endif()

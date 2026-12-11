@@ -1,0 +1,80 @@
+"""Download the media used by the offline database so the app works without internet.
+
+    python tool/download_media.py              # images
+    python tool/download_media.py --videos     # images and videos (several GB)
+
+Files go to offline_media/ (gitignored). The Windows build copies that folder
+next to the .exe. Run tool/build_offline_db.py first; re-running this only
+fetches what is missing.
+"""
+import argparse
+import re
+import sqlite3
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+from build_offline_db import OUT, ROOT
+from clean_html import MEDIA_BASE_URL
+
+DEST = ROOT / "offline_media"
+WORKERS = 4  # production is on shared hosting; be gentle
+
+
+def media_paths(db, videos):
+    kinds = "media_type LIKE 'image/%'" + (" OR media_type LIKE 'video/%'" if videos else "")
+    paths = {p for (p,) in db.execute(f"SELECT media_url FROM media WHERE media_url <> '' AND ({kinds})")}
+    embedded = re.compile(re.escape(MEDIA_BASE_URL) + r"""([^"'\\\\]+)""")
+    for table, col in (("texts", "text_content"), ("media", "media_description"), ("lesson_phases", "tip"),
+                       ("questions", "question_text"), ("questions", "options"), ("questions", "correct_answer")):
+        for (html,) in db.execute(f"SELECT {col} FROM {table} WHERE {col} LIKE ?", (f"%{MEDIA_BASE_URL}%",)):
+            paths.update(urllib.parse.unquote(p) for p in embedded.findall(html))
+    if not videos:  # some authors embed videos directly in the lesson text
+        paths = {p for p in paths if not p.lower().endswith((".mp4", ".webm", ".mov", ".mpeg", ".ogg"))}
+    return sorted(p for p in paths if ".." not in p)
+
+
+def fetch(path):
+    target = DEST / path
+    if target.exists():
+        return 0, None
+    try:
+        request = urllib.request.Request(MEDIA_BASE_URL + urllib.parse.quote(path),
+                                         headers={"User-Agent": "zed-offline-builder"})
+        with urllib.request.urlopen(request, timeout=60) as r:
+            if r.headers.get_content_maintype() not in ("image", "video"):
+                return 0, f"{path}: unexpected {r.headers.get_content_type()}"
+            data = r.read()
+    except (urllib.error.URLError, OSError) as e:
+        return 0, f"{path}: {e}"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = target.with_name(target.name + ".part")
+    part.write_bytes(data)
+    part.replace(target)
+    return len(data), None
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--videos", action="store_true")
+    args = ap.parse_args()
+    db = sqlite3.connect(OUT)
+    paths = media_paths(db, args.videos)
+    db.close()  # so the database can be rebuilt while this runs
+    print(f"{len(paths)} files referenced")
+    total, failed = 0, []
+    with ThreadPoolExecutor(WORKERS) as pool:
+        for i, (size, error) in enumerate(pool.map(fetch, paths), 1):
+            total += size
+            if error:
+                failed.append(error)
+            if i % 250 == 0:
+                print(f"{i}/{len(paths)}  {total / 1e6:.0f} MB", flush=True)
+    print(f"done: {total / 1e6:.0f} MB downloaded, {len(failed)} failed")
+    for f in failed:
+        print("  " + f)
+
+
+if __name__ == "__main__":
+    main()

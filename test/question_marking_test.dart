@@ -1,0 +1,107 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:school_platform_windows/data/models.dart';
+import 'package:school_platform_windows/data/question_marking.dart';
+
+Question question(
+  String type, {
+  List<String>? options,
+  String? correct,
+  Object? words,
+  Object? answers,
+}) => Question.fromRow({
+  'question_id': 1,
+  'question_text': '<p>?</p>',
+  'question_type': type,
+  'options': options == null ? null : jsonEncode(options),
+  'correct_answer': correct,
+  'words': words == null ? null : jsonEncode(words),
+  'answers': answers == null ? null : jsonEncode(answers),
+});
+
+int earned(Question q, Object? answer) => markAnswer(q, answer).earned;
+
+void main() {
+  test('multiple choice ignores case and markup, not content', () {
+    final q = question(
+      'multiplechoice',
+      options: ['<p>Carbon Dioxide</p>', '<p>Oxygen</p>'],
+      correct: '<p>Carbon Dioxide</p>',
+    );
+    expect(earned(q, '<p>Carbon Dioxide</p>'), 1);
+    expect(earned(q, '<p>Oxygen</p>'), 0);
+    expect(earned(q, null), 0);
+  });
+
+  test('multiple choice with picture options compares the pictures', () {
+    final q = question(
+      'multiplechoice',
+      options: ['<img src="a.png">', '<img src="b.png">'],
+      correct: '<img src="b.png">',
+    );
+    expect(earned(q, '<img src="a.png">'), 0);
+    expect(earned(q, '<img src="b.png">'), 1);
+  });
+
+  test('multiple choice accepts an answer stored without its letter', () {
+    final q = question(
+      'multiplechoice',
+      options: ['A. LCD', 'D.   CPU'],
+      correct: 'CPU',
+    );
+    expect(earned(q, 'D.   CPU'), 1);
+    expect(earned(q, 'A. LCD'), 0);
+  });
+
+  test('true or false', () {
+    final q = question('trueorfalse', correct: 'true');
+    expect(earned(q, 'True'), 1);
+    expect(earned(q, 'False'), 0);
+  });
+
+  test('checklist earns a mark per correct option', () {
+    final q = question(
+      'checklist',
+      options: ['a', 'b', 'c'],
+      correct: jsonEncode(['a', 'c']),
+    );
+    expect(earned(q, {'a', 'b'}), 1);
+    expect(earned(q, {'a', 'c'}), 2);
+    expect(markAnswer(q, null).outOf, 2);
+  });
+
+  test('fill in the blanks earns a mark per blank', () {
+    final q = question(
+      'fillintheblanksnew',
+      words: [
+        {'word': 'Plants', 'id': 1},
+        {'word': 'need', 'id': 2},
+        {'word': 'water.', 'id': 3},
+      ],
+      answers: [
+        {
+          'content': {'word': 'Plants', 'id': 1},
+          'id': 0,
+        },
+        {
+          'content': {'word': 'water.', 'id': 3},
+          'id': 1,
+        },
+      ],
+    );
+    expect(earned(q, {1: 'plants', 3: 'water'}), 2);
+    expect(earned(q, {3: 'air'}), 0);
+    expect(markAnswer(q, null).outOf, 2);
+    expect(review(q, {1: 'x'}).answer, 'x, —');
+  });
+
+  test('a question without a published answer is not counted', () {
+    expect(markAnswer(question('shortanswer'), 'x').outOf, 0);
+  });
+
+  test('typed answers cannot inject markup into the results', () {
+    final q = question('shortanswer', correct: 'water');
+    expect(review(q, '<b>x</b>').answer, isNot(contains('<b>')));
+  });
+}

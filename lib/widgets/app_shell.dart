@@ -1,0 +1,347 @@
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+import 'package:provider/provider.dart';
+
+import '/state/session.dart';
+import '/theme.dart';
+
+/// The frame around every browsing screen: sidebar, search and profile.
+/// On narrow windows the sidebar becomes a drawer.
+class AppShell extends StatelessWidget {
+  const AppShell({super.key, required this.location, required this.child});
+
+  final String location;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final wide = MediaQuery.sizeOf(context).width >= 1080;
+    return Scaffold(
+      drawer: wide ? null : Drawer(width: 270, child: _Sidebar(location)),
+      body: Row(
+        children: [
+          if (wide) SizedBox(width: 250, child: _Sidebar(location)),
+          Expanded(
+            child: Column(
+              children: [
+                _TopBar(showMenu: !wide),
+                Expanded(child: child),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TopBar extends StatelessWidget {
+  const _TopBar({required this.showMenu});
+
+  final bool showMenu;
+
+  @override
+  Widget build(BuildContext context) {
+    final profile = context.watch<Session>().profile;
+    return Container(
+      height: 84,
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      decoration: const BoxDecoration(
+        color: Brand.ink,
+        image: DecorationImage(
+          image: AssetImage('assets/images/pattern.png'),
+          fit: BoxFit.cover,
+        ),
+      ),
+      child: Row(
+        children: [
+          if (showMenu)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: IconButton(
+                tooltip: 'Menu',
+                icon: const Icon(Icons.menu, color: Colors.white),
+                onPressed: () => Scaffold.of(context).openDrawer(),
+              ),
+            ),
+          Flexible(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: TextField(
+                readOnly: true,
+                onTap: () => context.go('/search'),
+                decoration: const InputDecoration(
+                  isDense: true,
+                  hintText: 'Search lessons and topics',
+                  prefixIcon: Icon(Icons.search),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 16),
+          const Spacer(),
+          if (profile != null)
+            TextButton.icon(
+              onPressed: () => context.read<Session>().signOut(),
+              icon: CircleAvatar(
+                radius: 15,
+                backgroundColor: Brand.blue,
+                child: Text(
+                  initials(profile.name),
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              label: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 160),
+                child: Tooltip(
+                  message: 'Switch learner',
+                  child: Text(
+                    profile.name,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Colors.white),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+String initials(String name) {
+  final words = name.trim().split(RegExp(r'\s+'));
+  return words
+      .where((w) => w.isNotEmpty)
+      .take(2)
+      .map((w) => String.fromCharCode(w.runes.first).toUpperCase())
+      .join();
+}
+
+class _Sidebar extends StatelessWidget {
+  const _Sidebar(this.location);
+
+  final String location;
+
+  @override
+  Widget build(BuildContext context) {
+    final session = context.watch<Session>();
+    return Material(
+      child: Ink(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Brand.navy, Brand.slate],
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 18, 20, 18),
+              child: BrandName(),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              child: _GradePicker(session: session),
+            ),
+            const SizedBox(height: 14),
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                children: [
+                  _NavItem('Home', Icons.home_outlined, '/home', location),
+                  _NavItem(
+                    'My progress',
+                    Icons.insights_outlined,
+                    '/progress',
+                    location,
+                  ),
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(12, 20, 12, 8),
+                    child: Text(
+                      'Subjects',
+                      style: TextStyle(
+                        color: Color(0xFF94A3B8),
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  for (final s in session.gradeSubjects)
+                    _NavItem(
+                      s.name,
+                      subjectStyle(s.name).$1,
+                      '/subject/${s.syllabusId}',
+                      location,
+                      badge: s.lessonIds.length,
+                      badgeColor: subjectStyle(s.name).$2,
+                    ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 10, 20, 18),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Image.asset(
+                  'assets/images/zictalogo.png',
+                  height: 48,
+                  semanticLabel: 'ZICTA',
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class BrandName extends StatelessWidget {
+  const BrandName({super.key, this.size = 36});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Image.asset('assets/images/mark.png', height: size),
+      const SizedBox(width: 12),
+      Flexible(
+        child: Text.rich(
+          TextSpan(
+            text: 'zedElearning',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: size * 0.52,
+              height: 1.2,
+              fontWeight: FontWeight.w800,
+            ),
+            children: [
+              TextSpan(
+                text: '\nOffline',
+                style: TextStyle(
+                  color: Brand.green,
+                  fontSize: size * 0.36,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ],
+  );
+}
+
+class _GradePicker extends StatelessWidget {
+  const _GradePicker({required this.session});
+
+  final Session session;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 14),
+    decoration: BoxDecoration(
+      color: Colors.white.withValues(alpha: 0.1),
+      borderRadius: BorderRadius.circular(10),
+    ),
+    child: DropdownButtonHideUnderline(
+      child: DropdownButton<int>(
+        value: session.gradeId,
+        isExpanded: true,
+        dropdownColor: const Color(0xFF334155),
+        iconEnabledColor: Colors.white,
+        style: const TextStyle(
+          fontFamily: 'Figtree',
+          color: Colors.white,
+          fontSize: 15,
+          fontWeight: FontWeight.w600,
+        ),
+        items: [
+          for (final g in session.grades)
+            DropdownMenuItem(value: g.id, child: Text(g.name)),
+        ],
+        onChanged: (id) {
+          if (id == null || id == session.gradeId) return;
+          session.setGrade(id);
+          context.go('/home');
+        },
+      ),
+    ),
+  );
+}
+
+class _NavItem extends StatelessWidget {
+  const _NavItem(
+    this.label,
+    this.icon,
+    this.path,
+    this.location, {
+    this.badge,
+    this.badgeColor,
+  });
+
+  final String label;
+  final IconData icon;
+  final String path;
+  final String location;
+  final int? badge;
+  final Color? badgeColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final selected = location == path;
+    final color = selected ? Brand.navy : const Color(0xFFE2E8F0);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 2),
+      child: ListTile(
+        dense: true,
+        selected: selected,
+        selectedTileColor: Colors.white,
+        hoverColor: Colors.white.withValues(alpha: 0.08),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        leading: Icon(icon, color: color, size: 22),
+        horizontalTitleGap: 12,
+        title: Text(
+          label,
+          style: TextStyle(
+            color: color,
+            fontSize: 15,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        trailing: badge == null
+            ? null
+            : Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 2),
+                decoration: BoxDecoration(
+                  color: badgeColor,
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Text(
+                  '$badge',
+                  semanticsLabel: '$badge lessons',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+        onTap: () {
+          final scaffold = Scaffold.maybeOf(context);
+          if (scaffold?.isDrawerOpen ?? false) scaffold!.closeDrawer();
+          context.go(path);
+        },
+      ),
+    );
+  }
+}

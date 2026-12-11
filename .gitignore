@@ -50,3 +50,6 @@ build
 
 /installers/
 /assets/sqlite_db_files/
+**/Flutter/ephemeral/
+/offline_media/
+__pycache__/

@@ -1,96 +1,120 @@
-import 'package:provider/provider.dart';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:provider/provider.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:window_manager/window_manager.dart';
-import 'package:flutter_localizations/flutter_localizations.dart';
-import 'package:flutter_web_plugins/url_strategy.dart';
-import '/backend/sqlite/sqlite_manager.dart';
-import 'flutter_flow/flutter_flow_theme.dart';
-import 'flutter_flow/flutter_flow_util.dart';
 
-void main() async {
+import '/data/content_repository.dart';
+import '/data/learner_store.dart';
+import '/data/local_media.dart';
+import '/state/session.dart';
+import '/widgets/common.dart';
+import 'router.dart';
+import 'theme.dart';
+
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await _openWindow();
+  try {
+    runApp(OfflineApp(await _loadSession()));
+  } on Object catch (e, stack) {
+    // Say what went wrong rather than leaving a blank window.
+    debugPrint('$e\n$stack');
+    runApp(
+      MaterialApp(
+        theme: buildTheme(),
+        home: Scaffold(
+          body: EmptyState(
+            image: 'error',
+            title: 'zedElearning could not open its lessons',
+            message: 'Try installing the app again.\n\n$e',
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+Future<void> _openWindow() async {
+  if (!(Platform.isWindows || Platform.isLinux || Platform.isMacOS)) return;
   await windowManager.ensureInitialized();
-  usePathUrlStrategy();
-
-  await SQLiteManager.initialize();
-  await FlutterFlowTheme.initialize();
-
-  final appState = FFAppState(); // Initialize FFAppState
-  await appState.initializePersistedState();
-
-  WindowOptions windowOptions = WindowOptions(
-    size: Size(1390, 940),
+  const options = WindowOptions(
+    title: 'zedElearning Offline',
+    size: Size(1280, 720),
+    // Small enough for a 1366x768 school laptop.
+    minimumSize: Size(760, 560),
     center: true,
-    minimumSize: Size(1390, 940),
-    backgroundColor: Colors.black,
-    windowButtonVisibility: true,
-    title: "ZEDELEARNING OFFLINE",
-    skipTaskbar: false,
-    titleBarStyle: TitleBarStyle.hidden,
   );
-
-  windowManager.waitUntilReadyToShow(windowOptions, () async {
+  await windowManager.waitUntilReadyToShow(options, () async {
+    await windowManager.maximize();
     await windowManager.show();
     await windowManager.focus();
   });
-
-  runApp(ChangeNotifierProvider(
-    create: (context) => appState,
-    child: const MyApp(),
-  ));
 }
 
-class MyApp extends StatefulWidget {
-  const MyApp({super.key});
-
-  // This widget is the root of your application.
-  @override
-  State<MyApp> createState() => _MyAppState();
-
-  static _MyAppState of(BuildContext context) =>
-      context.findAncestorStateOfType<_MyAppState>()!;
+Future<Session> _loadSession() async {
+  sqfliteFfiInit();
+  await LocalMedia.initialize();
+  final support = await getApplicationSupportDirectory();
+  await support.create(recursive: true);
+  return Session.load(
+    await ContentRepository.open(await _contentPath(support)),
+    await LearnerStore.open(p.join(support.path, 'learners.db')),
+  );
 }
 
-class _MyAppState extends State<MyApp> {
-  ThemeMode _themeMode = FlutterFlowTheme.themeMode;
+/// Desktop builds keep assets as ordinary files, so the content is opened where
+/// it was installed: no copy to go stale when the app is updated.
+Future<String> _contentPath(Directory support) async {
+  const asset = 'assets/sqlite_db_files/sqlLiteElearning.db';
+  final installed = File(
+    p.joinAll([
+      p.dirname(Platform.resolvedExecutable),
+      'data',
+      'flutter_assets',
+      ...p.posix.split(asset),
+    ]),
+  );
+  if (installed.existsSync()) return installed.path;
 
-  late AppStateNotifier _appStateNotifier;
-  late GoRouter _router;
+  final copy = File(p.join(support.path, 'content.db'));
+  final data = await rootBundle.load(asset);
+  if (!copy.existsSync() || copy.lengthSync() != data.lengthInBytes) {
+    await copy.writeAsBytes(Uint8List.sublistView(data), flush: true);
+  }
+  return copy.path;
+}
+
+class OfflineApp extends StatefulWidget {
+  const OfflineApp(this.session, {super.key});
+
+  final Session session;
 
   @override
-  void initState() {
-    super.initState();
+  State<OfflineApp> createState() => _OfflineAppState();
+}
 
-    _appStateNotifier = AppStateNotifier.instance;
-    _router = createRouter(_appStateNotifier);
+class _OfflineAppState extends State<OfflineApp> {
+  late final _router = buildRouter(widget.session);
+
+  @override
+  void dispose() {
+    _router.dispose();
+    super.dispose();
   }
 
-  void setThemeMode(ThemeMode mode) => setState(() {
-        _themeMode = mode;
-        FlutterFlowTheme.saveThemeMode(mode);
-      });
-
   @override
-  Widget build(BuildContext context) {
-    return MaterialApp.router(
+  Widget build(BuildContext context) => ChangeNotifierProvider.value(
+    value: widget.session,
+    child: MaterialApp.router(
+      title: 'zedElearning Offline',
       debugShowCheckedModeBanner: false,
-      title: 'schoolPlatformWindows',
-      localizationsDelegates: const [
-        GlobalMaterialLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-      ],
-      supportedLocales: const [Locale('en', '')],
-
-      theme: ThemeData(
-        brightness: Brightness.light,
-      ),
-      darkTheme: ThemeData(
-        brightness: Brightness.dark,
-      ),
-      themeMode: _themeMode,
+      theme: buildTheme(),
       routerConfig: _router,
-      themeAnimationCurve: Curves.easeIn,
-    );
-  }
+    ),
+  );
 }
