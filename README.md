@@ -4,6 +4,9 @@ A Windows app that gives Grade 10–12 learners the [elearningzambia.com](https:
 lessons and assessments without internet. Several learners can share one computer;
 each has their own progress and results.
 
+**New to this codebase?** Start with the handover guides in [.docs/](.docs/README.md).
+They cover the whole picture for developers and AI agents.
+
 It is the offline companion to two other projects:
 
 - **elearning-v2-front-end** (Laravel): where content is written. The source of everything here.
