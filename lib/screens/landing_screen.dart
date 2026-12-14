@@ -18,7 +18,54 @@ class LandingScreen extends StatelessWidget {
     return PageBody(
       children: [
         _LandingHero(name: name),
-        const SizedBox(height: 26),
+        const SizedBox(height: 18),
+        Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: const Color(0xFFDCECF5)),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x101F4660),
+                blurRadius: 18,
+                offset: Offset(0, 6),
+              ),
+            ],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Across all grades',
+                style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                  color: Brand.navy,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'Your complete learning library on this computer.',
+                style: TextStyle(color: Brand.muted),
+              ),
+              const SizedBox(height: 14),
+              CardGrid.stats(
+                children: [
+                  StatCard.lessons(
+                    '${_countAll(session.subjects, (s) => s.lessonIds.length)}',
+                  ),
+                  StatCard.assessments(
+                    '${_countAll(session.subjects, (s) => s.assessmentCount)}',
+                  ),
+                  StatCard.completed(
+                    '${_countAll(session.subjects, session.completedIn)}',
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 22),
         Container(
           padding: const EdgeInsets.all(24),
           decoration: BoxDecoration(
@@ -99,20 +146,6 @@ class LandingScreen extends StatelessWidget {
                         context.go('/home');
                       },
                     ),
-                ],
-              ),
-              const SizedBox(height: 18),
-              CardGrid.stats(
-                children: [
-                  StatCard.lessons(
-                    '${_countAll(session.subjects, (s) => s.lessonIds.length)}',
-                  ),
-                  StatCard.assessments(
-                    '${_countAll(session.subjects, (s) => s.assessmentCount)}',
-                  ),
-                  StatCard.completed(
-                    '${_countAll(session.subjects, session.completedIn)}',
-                  ),
                 ],
               ),
             ],
