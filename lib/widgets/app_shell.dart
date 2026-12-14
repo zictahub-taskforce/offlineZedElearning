@@ -43,7 +43,8 @@ class _TopBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final profile = context.watch<Session>().profile;
+    final session = context.watch<Session>();
+    final profile = session.profile;
     return Container(
       height: 84,
       padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -81,33 +82,56 @@ class _TopBar extends StatelessWidget {
           ),
           const SizedBox(width: 16),
           const Spacer(),
-          if (profile != null)
-            TextButton.icon(
-              onPressed: () => context.read<Session>().signOut(),
-              icon: CircleAvatar(
-                radius: 15,
-                backgroundColor: Brand.blue,
-                child: Text(
-                  initials(profile.name),
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
+          if (profile != null) ...[
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(24),
               ),
-              label: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 160),
-                child: Tooltip(
-                  message: 'Switch learner',
-                  child: Text(
-                    profile.name,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Colors.white),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CircleAvatar(
+                    radius: 15,
+                    backgroundColor: Brand.blue,
+                    child: Text(
+                      initials(profile.name),
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
                   ),
-                ),
+                  const SizedBox(width: 10),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 160),
+                    child: Text(
+                      profile.name,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white),
+                    ),
+                  ),
+                ],
               ),
             ),
+            const SizedBox(width: 10),
+            OutlinedButton.icon(
+              onPressed: session.signOut,
+              icon: const Icon(Icons.logout_outlined, size: 18),
+              label: const Text('Sign out'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Colors.white,
+                side: BorderSide(color: Colors.white.withValues(alpha: 0.55)),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 12,
+                ),
+                minimumSize: const Size(0, 44),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -233,36 +257,57 @@ class BrandName extends StatelessWidget {
   final double size;
 
   @override
-  Widget build(BuildContext context) => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      Image.asset('assets/images/mark.png', height: size),
-      const SizedBox(width: 12),
-      Flexible(
-        child: Text.rich(
-          TextSpan(
-            text: 'zedElearning',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: size * 0.52,
-              height: 1.2,
-              fontWeight: FontWeight.w800,
-            ),
-            children: [
-              TextSpan(
-                text: '\nOffline',
-                style: TextStyle(
-                  color: Brand.green,
-                  fontSize: size * 0.36,
-                  fontWeight: FontWeight.w600,
-                ),
+  Widget build(BuildContext context) {
+    final home = context.read<Session>().profile == null ? '/' : '/home';
+    return Tooltip(
+      message: 'Go to home',
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          mouseCursor: SystemMouseCursors.click,
+          onTap: () => context.go(home),
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: Semantics(
+              button: true,
+              label: 'Go to home',
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Image.asset('assets/images/mark.png', height: size),
+                  const SizedBox(width: 12),
+                  Flexible(
+                    child: Text.rich(
+                      TextSpan(
+                        text: 'zedElearning',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: size * 0.52,
+                          height: 1.2,
+                          fontWeight: FontWeight.w800,
+                        ),
+                        children: [
+                          TextSpan(
+                            text: '\nOffline',
+                            style: TextStyle(
+                              color: Brand.green,
+                              fontSize: size * 0.36,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
         ),
       ),
-    ],
-  );
+    );
+  }
 }
 
 class _GradePicker extends StatelessWidget {
