@@ -6,9 +6,12 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:webview_windows/webview_windows.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '/data/content_repository.dart';
+import '/data/content_updates.dart';
+import '/data/labs.dart';
 import '/data/learner_store.dart';
 import '/data/local_media.dart';
 import '/state/session.dart';
@@ -20,7 +23,9 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await _openWindow();
   try {
-    runApp(OfflineApp(await _loadSession()));
+    await activatePendingContentUpdate();
+    final session = await _loadSession();
+    runApp(OfflineApp(session, labs: await _loadLabs()));
   } on Object catch (e, stack) {
     // Say what went wrong rather than leaving a blank window.
     debugPrint('$e\n$stack');
@@ -67,10 +72,24 @@ Future<Session> _loadSession() async {
   );
 }
 
+Future<LabLibrary> _loadLabs() async {
+  final support = await getApplicationSupportDirectory();
+  if (Platform.isWindows) {
+    // The browser engine keeps its cache here; the install folder may be
+    // read-only.
+    await WebviewController.initializeEnvironment(
+      userDataPath: p.join(support.path, 'webview'),
+    );
+  }
+  return LabLibrary.load(extraRoot: p.join(support.path, 'labs'));
+}
+
 /// Desktop builds keep assets as ordinary files, so the content is opened where
 /// it was installed: no copy to go stale when the app is updated.
 Future<String> _contentPath(Directory support) async {
   const asset = 'assets/sqlite_db_files/sqlLiteElearning.db';
+  final updated = File(p.join(support.path, 'content.db'));
+  if (updated.existsSync()) return updated.path;
   final installed = File(
     p.joinAll([
       p.dirname(Platform.resolvedExecutable),
@@ -90,9 +109,10 @@ Future<String> _contentPath(Directory support) async {
 }
 
 class OfflineApp extends StatefulWidget {
-  const OfflineApp(this.session, {super.key});
+  const OfflineApp(this.session, {super.key, this.labs});
 
   final Session session;
+  final LabLibrary? labs;
 
   @override
   State<OfflineApp> createState() => _OfflineAppState();
@@ -108,8 +128,11 @@ class _OfflineAppState extends State<OfflineApp> {
   }
 
   @override
-  Widget build(BuildContext context) => ChangeNotifierProvider.value(
-    value: widget.session,
+  Widget build(BuildContext context) => MultiProvider(
+    providers: [
+      ChangeNotifierProvider.value(value: widget.session),
+      Provider.value(value: widget.labs ?? LabLibrary.none()),
+    ],
     child: MaterialApp.router(
       title: 'zedElearning Offline',
       debugShowCheckedModeBanner: false,

@@ -15,6 +15,11 @@ As of 12 December 2026.
 - **Video:** playback on Windows, both downloaded and streamed, checked by
   hand.
 - **Pictures offline:** 3,395 of 3,398 downloaded.
+- **Virtual labs:** 48 simulations are bundled from the web platform; their
+  linked libraries are downloaded by `tool/build_labs.py` for offline use.
+- **Update client and installer builder:** code is in place for versioned,
+  checksummed content downloads and a developer build button. Both wait for
+  the web platform's offline bundle endpoint; no installer has been produced.
 
 ## Known limits
 
@@ -24,9 +29,9 @@ As of 12 December 2026.
 | About 230 pictures missing | Pasted from Word; they never reached the server. The content team must re-upload them on the web |
 | 8 drag-and-drop questions left out | See [05-decisions.md](05-decisions.md) |
 | Maths written in LaTeX shows as plain text | Rare in the content (a handful of `$...$`); the web uses MathJax |
-| No textbooks, past papers or virtual labs | The 2024 buttons for these did nothing and were removed. The web has the files under `public/learners` and `public/labs` |
+| No textbooks or past papers | The 2024 buttons for these did nothing and were removed. The web has the files under `public/learners` |
+| No live content bundle endpoint or installer | Add and deploy the content-only manifest and files before the app can update or produce a current installer |
 | Results stay on the PC | Nothing syncs to the web platform yet |
-| No installer | Ship the build folder |
 
 ## Open work in the other repos
 
@@ -52,9 +57,9 @@ In rough order of value:
 2. **Sync results back:** upload `attempts` and `lesson_progress` when online.
    The tables already use the platform's ids. This needs a token-based API
    endpoint on the web platform.
-3. **Content update without reinstalling:** a small endpoint on the web
-   platform that serves the built database and a version number, which the
-   app checks when online.
+3. **Deploy the content bundle endpoint:** serve a privacy-safe database and
+   checksummed media/lab manifest so the update client and installer builder
+   can fetch the live published version.
 4. **Video pack:** decide which videos to ship, perhaps per grade, and
    distribute them on USB.
 5. **Maths rendering:** add `flutter_math_fork` for the few LaTeX

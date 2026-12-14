@@ -17,6 +17,8 @@ A learner:
 4. Takes the lesson's assessment, or a 40-question practice exam drawn from
    the whole subject, and sees each answer marked.
 5. Tracks their progress and scores on the My progress page.
+6. Opens virtual labs and runs their interactive simulations offline when the
+   labs bundle has been built and included with the app.
 
 ## Three repositories, one product
 
@@ -42,8 +44,9 @@ curriculum and one brand.
 | `zedelearningMobileApp` | Online phone app | The web platform's `/api/*` | Same accounts, via Sanctum tokens |
 | `offlineZedElearning` | Offline Windows app | A dump of the web database, built into SQLite | Local profiles, no accounts |
 
-This app never talks to the web API. It only reaches the internet to stream
-a video or picture that hasn't been downloaded, and nothing else needs it.
+This app never talks to the web API. It may reach the internet to stream a video
+or picture that hasn't been downloaded. Virtual labs and their downloaded
+libraries work offline.
 
 ### Shared curriculum structure
 

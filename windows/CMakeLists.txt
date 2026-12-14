@@ -105,3 +105,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../offline_media")
   install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../offline_media/"
     DESTINATION "${CMAKE_INSTALL_PREFIX}/media" COMPONENT Runtime)
 endif()
+
+# Ship the virtual labs built by tool/build_labs.py.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../offline_labs")
+  install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../offline_labs/"
+    DESTINATION "${CMAKE_INSTALL_PREFIX}/labs" COMPONENT Runtime)
+endif()

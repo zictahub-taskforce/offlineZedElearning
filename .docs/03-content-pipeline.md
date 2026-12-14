@@ -132,6 +132,79 @@ that path in:
 
 If the file isn't found, the picture or video streams from the web.
 
+## Virtual labs
+
+```
+python tool/build_labs.py path/to/elearning-v2-front-end
+```
+
+This copies the 48 labs listed by `routes/web.php` and downloads their linked
+JavaScript/CSS libraries into `offline_labs/` (about 240 MB in the current
+bundle). Windows release builds copy it beside the app as `labs/`. The app's
+WebView2 page serves these files over a local-only HTTP server.
+
+The builder reads a local web-repository checkout; it does not log in to or
+scrape the production site. To build from the live version, use a source snapshot
+matching the commit deployed to production, then pass that checkout's path. Do
+not assume the newest branch is deployed. If the deployed commit is unknown,
+ask the web maintainer for the deployment commit or a source export first.
+The builder needs internet access to download third-party libraries, but the
+finished bundle runs offline.
+
+## Live updates and installer build
+
+The app's **Update lessons** page downloads the latest content from
+`OFFLINE_CONTENT_BASE` (default `https://elearningzambia.com/api/offline/v1/`).
+The base URL can be changed under **Settings > Content server**. Changes require
+confirmation and are saved on that computer; only secure HTTPS URLs are accepted.
+The selected URL is used for both lesson updates and installer builds.
+The API must publish `manifest.json` and the matching content-only SQLite file
+and media/lab files. Every listed file includes a relative path, byte size and
+SHA-256 digest. The app stages and verifies downloads, then activates the
+database before it opens SQLite on the next launch. Interrupted downloads keep
+their partial files and resume with HTTP byte ranges when the user reconnects.
+This applies to both **Update lessons** and **Build installer EXE**. The files
+are rechecked against the manifest SHA-256 before activation or packaging. If a
+new content release is published, old partials are discarded. Learner profiles,
+progress and assessment results stay in the separate app-support database.
+
+The response format is:
+
+```json
+{
+  "format_version": 1,
+  "version": "release-id",
+  "database": {"path": "files/release-id/content.db", "size": 1234, "sha256": "<64 hex chars>"},
+  "files": [
+    {"path": "media/mediafiles/example.jpg", "url": "files/release-id/media/mediafiles/example.jpg", "size": 1234, "sha256": "<64 hex chars>"},
+    {"path": "labs/labs.json", "url": "files/release-id/labs/labs.json", "size": 1234, "sha256": "<64 hex chars>"}
+  ]
+}
+```
+
+`database.path` and each file `url` resolve beneath the HTTPS API base URL.
+Files are served from the same host, and file paths are limited to `media/`
+and `labs/`. Generate this manifest from a verified content-only snapshot and
+publish the database and files before publishing the manifest.
+
+On the developer computer, run the app from this repository and choose
+**Update lessons > Build installer EXE**. The button runs
+`tool/build_offline_package.ps1`, which downloads the same manifest snapshot,
+builds the release app, and creates `dist/zedElearningOfflineSetup.exe` with
+Inno Setup 6. Flutter and Inno Setup 6 must be installed on that computer.
+
+The privacy-safe Laravel API implementation is in the sibling web checkout at
+`C:\Users\mulum\Desktop\Lab\MOE\elearning-v2-front-end`. Its routes expose
+`/api/offline/v1/manifest.json` and versioned files. Run
+`php artisan offline:publish-content` to prebuild a snapshot. The manifest route
+also rebuilds the snapshot when curriculum content changes. The code exports an
+allowlist of curriculum tables and excludes user accounts, passwords, learner
+answers, progress and attempt records. The endpoint code still needs to be
+deployed to `elearningzambia.com` before the desktop app can fetch production
+content. To include updateable labs, publish the lab bundle under
+`public/offline-content/labs/`; if the manifest omits labs, the installer build
+keeps its existing local labs bundle.
+
 ## Updating content
 
 1. Get a fresh export.

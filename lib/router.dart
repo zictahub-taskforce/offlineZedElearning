@@ -2,12 +2,16 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '/screens/assessment_screen.dart';
+import '/screens/content_update_screen.dart';
 import '/screens/home_screen.dart';
+import '/screens/lab_screen.dart';
+import '/screens/labs_screen.dart';
 import '/screens/lesson_screen.dart';
 import '/screens/profiles_screen.dart';
 import '/screens/progress_screen.dart';
 import '/screens/results_screen.dart';
 import '/screens/search_screen.dart';
+import '/screens/settings_screen.dart';
 import '/screens/subject_screen.dart';
 import '/state/session.dart';
 import '/widgets/app_shell.dart';
@@ -55,6 +59,10 @@ GoRouter buildRouter(Session session) {
           tab('/home', const HomeScreen()),
           tab('/progress', const ProgressScreen()),
           tab('/search', const SearchScreen()),
+          tab('/updates', const ContentUpdateScreen()),
+          tab('/settings', const SettingsScreen()),
+          tab('/labs', const LabsScreen()),
+          page('/lab', LabScreen.new),
           page('/subject', SubjectScreen.new),
           page('/lesson', LessonScreen.new),
           page('/results', ResultsScreen.new),

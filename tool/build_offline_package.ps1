@@ -1,0 +1,244 @@
+param(
+    [string] $ManifestUrl = "https://elearningzambia.com/api/offline/v1/manifest.json",
+    [string] $OutputDirectory = "dist"
+)
+
+$ErrorActionPreference = "Stop"
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$outputPath = if ([System.IO.Path]::IsPathRooted($OutputDirectory)) {
+    [System.IO.Path]::GetFullPath($OutputDirectory)
+} else {
+    [System.IO.Path]::GetFullPath((Join-Path $repoRoot $OutputDirectory))
+}
+$stagePath = $null
+
+function Assert-UnderRoot([string] $Path, [string] $Root) {
+    $fullPath = [System.IO.Path]::GetFullPath($Path).TrimEnd([System.IO.Path]::DirectorySeparatorChar)
+    $fullRoot = [System.IO.Path]::GetFullPath($Root).TrimEnd([System.IO.Path]::DirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+    if (-not $fullPath.StartsWith($fullRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Refusing to write outside the project folder: $fullPath"
+    }
+}
+
+function Get-FileUrl([string] $Base, [string] $RelativePath) {
+    if ([string]::IsNullOrWhiteSpace($RelativePath) -or $RelativePath.Contains('\') -or
+        $RelativePath.StartsWith('/') -or ($RelativePath -split '/' | Where-Object { $_ -in '', '.', '..' })) {
+        throw "The live manifest contains an unsafe path: $RelativePath"
+    }
+    $uri = [Uri]::new([Uri] $Base, $RelativePath)
+    $origin = [Uri] $Base
+    if ($uri.Scheme -ne 'https' -or $uri.Host -ne $origin.Host -or $uri.Port -ne $origin.Port) {
+        throw "The live manifest points outside its HTTPS content host: $RelativePath"
+    }
+    return $uri.AbsoluteUri
+}
+
+function Receive-VerifiedFile([string] $Url, [string] $Path, [string] $Hash, [long] $Size) {
+    if ($Hash -notmatch '^[a-fA-F0-9]{64}$' -or $Size -lt 0) {
+        throw "The live manifest has an invalid checksum or size for $Path"
+    }
+    $parent = Split-Path -Parent $Path
+    New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    $temporary = "$Path.part"
+    if ((Test-Path -LiteralPath $Path) -and
+        (Get-Item -LiteralPath $Path).Length -eq $Size -and
+        (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -eq $Hash.ToUpperInvariant()) {
+        Write-Host "Already downloaded and verified: $Path"
+        return
+    }
+    if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Force }
+
+    $offset = if (Test-Path -LiteralPath $temporary) { (Get-Item -LiteralPath $temporary).Length } else { 0L }
+    if ($offset -ge $Size) {
+        if ($offset -eq $Size -and
+            (Get-FileHash -LiteralPath $temporary -Algorithm SHA256).Hash -eq $Hash.ToUpperInvariant()) {
+            Move-Item -LiteralPath $temporary -Destination $Path -Force
+            return
+        }
+        Remove-Item -LiteralPath $temporary -Force
+        $offset = 0L
+    }
+
+    $request = [System.Net.HttpWebRequest]::Create($Url)
+    $request.Method = 'GET'
+    $request.Accept = 'application/octet-stream'
+    $request.Timeout = 30000
+    $request.ReadWriteTimeout = 60000
+    if ($offset -gt 0) {
+        $request.AddRange([long] $offset)
+        Write-Host "Resuming at byte $offset of $Size"
+    }
+    $response = $null
+    $inputStream = $null
+    $outputStream = $null
+    try {
+        $response = [System.Net.HttpWebResponse] $request.GetResponse()
+        $isRange = $response.StatusCode -eq [System.Net.HttpStatusCode]::PartialContent
+        if ($offset -gt 0 -and $isRange) {
+            $contentRange = $response.Headers['Content-Range']
+            if (-not $contentRange.StartsWith("bytes $offset-")) {
+                throw "The server returned an invalid byte range for $Url"
+            }
+        } elseif ($isRange) {
+            throw "The server returned partial content without a resume request for $Url"
+        } else {
+            # A server or proxy may ignore Range. Its 200 response starts at
+            # byte zero, so overwrite the partial file using this response.
+            $offset = 0L
+        }
+
+        $inputStream = $response.GetResponseStream()
+        $outputStream = [System.IO.File]::Open(
+            $temporary,
+            [System.IO.FileMode]::OpenOrCreate,
+            [System.IO.FileAccess]::Write,
+            [System.IO.FileShare]::None
+        )
+        if ($offset -eq 0) { $outputStream.SetLength(0) }
+        else { [void] $outputStream.Seek(0, [System.IO.SeekOrigin]::End) }
+        $inputStream.CopyTo($outputStream)
+        $outputStream.Flush()
+    } finally {
+        if ($outputStream) { $outputStream.Dispose() }
+        if ($inputStream) { $inputStream.Dispose() }
+        if ($response) { $response.Dispose() }
+    }
+
+    $actualSize = (Get-Item -LiteralPath $temporary).Length
+    if ($actualSize -ne $Size) {
+        throw "The download is incomplete ($actualSize of $Size bytes). Retry to resume it: $Url"
+    }
+    $actualHash = (Get-FileHash -LiteralPath $temporary -Algorithm SHA256).Hash
+    if ($actualSize -ne $Size -or $actualHash -ne $Hash.ToUpperInvariant()) {
+        Remove-Item -LiteralPath $temporary -Force
+        throw "Downloaded file failed verification: $Url"
+    }
+    Move-Item -LiteralPath $temporary -Destination $Path -Force
+}
+
+function Assert-SqliteDatabase([string] $Path) {
+    $stream = [System.IO.File]::OpenRead($Path)
+    try {
+        $header = New-Object byte[] 16
+        if ($stream.Read($header, 0, $header.Length) -ne 16 -or
+            [System.Text.Encoding]::ASCII.GetString($header) -ne "SQLite format 3`0") {
+            throw "The live server did not provide a valid SQLite lesson database."
+        }
+    } finally {
+        $stream.Dispose()
+    }
+}
+
+try {
+    if (-not (Get-Command flutter -ErrorAction SilentlyContinue)) {
+        throw "Flutter is required. Install Flutter and reopen this tool."
+    }
+    $compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+    if (-not $compiler) {
+        $candidate = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+        if (Test-Path -LiteralPath $candidate) { $compiler = Get-Item -LiteralPath $candidate }
+    }
+    if (-not $compiler) {
+        throw "Inno Setup 6 is required to create the installable setup EXE."
+    }
+    $compilerPath = if ($compiler.Source) { $compiler.Source } else { $compiler.FullName }
+    $versionLine = Select-String -Path (Join-Path $repoRoot "pubspec.yaml") -Pattern '^version:\s*([0-9]+\.[0-9]+\.[0-9]+)' | Select-Object -First 1
+    if (-not $versionLine) { throw "Could not read the app version from pubspec.yaml." }
+    $env:OFFLINE_APP_VERSION = $versionLine.Matches[0].Groups[1].Value
+
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    Write-Host "Reading the live content manifest..."
+    $manifest = Invoke-RestMethod -Uri $ManifestUrl -Method Get
+    if ($manifest.format_version -ne 1 -or -not $manifest.version -or
+        -not $manifest.database -or $null -eq $manifest.files) {
+        throw "The live server returned an incomplete offline-content manifest."
+    }
+    $identityHasher = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $identityBytes = [System.Text.Encoding]::UTF8.GetBytes([string] $manifest.version)
+        $identity = [BitConverter]::ToString($identityHasher.ComputeHash($identityBytes)).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $identityHasher.Dispose()
+    }
+    $stagePath = Join-Path ([System.IO.Path]::GetTempPath()) ("zed-offline-" + $identity)
+    New-Item -ItemType Directory -Force -Path $stagePath | Out-Null
+    $stageVersion = Join-Path $stagePath 'manifest.version'
+    if ((Test-Path -LiteralPath $stageVersion) -and
+        ([System.IO.File]::ReadAllText($stageVersion) -ne [string] $manifest.version)) {
+        Remove-Item -LiteralPath $stagePath -Recurse -Force
+        New-Item -ItemType Directory -Force -Path $stagePath | Out-Null
+    }
+    [System.IO.File]::WriteAllText($stageVersion, [string] $manifest.version)
+    $baseUri = ([Uri] $ManifestUrl).GetLeftPart([UriPartial]::Path)
+    $baseUri = $baseUri.Substring(0, $baseUri.LastIndexOf('/') + 1)
+
+    $databaseStage = Join-Path $stagePath "content.db"
+    $dbUrl = Get-FileUrl $baseUri $manifest.database.path
+    Receive-VerifiedFile $dbUrl $databaseStage $manifest.database.sha256 ([long] $manifest.database.size)
+    Assert-SqliteDatabase $databaseStage
+
+    foreach ($file in $manifest.files) {
+        $relative = [string] $file.path
+        if (-not ($relative.StartsWith('media/') -or $relative.StartsWith('labs/')) -or
+            $relative.Contains('\') -or
+            ($relative -split '/' | Where-Object { $_ -in '', '.', '..' })) {
+            throw "The manifest includes a path outside media/ and labs/: $relative"
+        }
+        $destination = Join-Path $stagePath ($relative.Replace('/', '\'))
+        $url = Get-FileUrl $baseUri ([string] $file.url)
+        Write-Host "Downloading $relative"
+        Receive-VerifiedFile $url $destination $file.sha256 ([long] $file.size)
+    }
+
+    # Promote only the verified snapshot. These output folders are generated
+    # content and are gitignored; learner data is stored elsewhere.
+    $assetDb = Join-Path $repoRoot "assets\sqlite_db_files\sqlLiteElearning.db"
+    Assert-UnderRoot $assetDb $repoRoot
+    Move-Item -LiteralPath $databaseStage -Destination $assetDb -Force
+    foreach ($area in @('media', 'labs')) {
+        $destination = Join-Path $repoRoot ("offline_" + $area)
+        $staged = Join-Path $stagePath $area
+        Assert-UnderRoot $destination $repoRoot
+        # Labs can be published separately because the bundle is large. Keep
+        # the checked-in/generated local bundle when the live manifest omits it.
+        if ($area -eq 'labs' -and -not (Test-Path -LiteralPath $staged) -and
+            (Test-Path -LiteralPath $destination)) {
+            Write-Host "Keeping the existing offline labs bundle (none published by the live server)."
+            continue
+        }
+        if (Test-Path -LiteralPath $destination) {
+            Remove-Item -LiteralPath $destination -Recurse -Force
+        }
+        if (Test-Path -LiteralPath $staged) {
+            Move-Item -LiteralPath $staged -Destination $destination
+        }
+    }
+
+    Write-Host "Restoring Flutter packages..."
+    Push-Location $repoRoot
+    try {
+        flutter pub get
+        if ($LASTEXITCODE -ne 0) { throw "flutter pub get failed." }
+        flutter build windows --release "--dart-define=OFFLINE_CONTENT_BASE=$baseUri"
+        if ($LASTEXITCODE -ne 0) { throw "Flutter Windows release build failed." }
+    } finally {
+        Pop-Location
+    }
+
+    $releaseDir = Join-Path $repoRoot "build\windows\x64\runner\Release"
+    if (-not (Test-Path -LiteralPath (Join-Path $releaseDir "zedelearning_offline.exe"))) {
+        throw "Flutter did not produce the expected Windows application."
+    }
+    New-Item -ItemType Directory -Force -Path $outputPath | Out-Null
+    $env:OFFLINE_OUTPUT_DIR = $outputPath
+    $env:OFFLINE_RELEASE_DIR = $releaseDir
+    $setupScript = Join-Path $PSScriptRoot "offline_installer.iss"
+    & $compilerPath $setupScript
+    if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed to create the installer." }
+    if (Test-Path -LiteralPath $stagePath) {
+        Remove-Item -LiteralPath $stagePath -Recurse -Force
+    }
+    Write-Host "Installer created in $outputPath"
+} finally {
+    # Keep manifest-scoped partial files after failure so the next build resumes.
+}

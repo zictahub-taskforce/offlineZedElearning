@@ -17,8 +17,8 @@ class LocalMedia {
   static Future<void> initialize() async {
     final support = await getApplicationSupportDirectory();
     _roots = [
-      p.join(p.dirname(Platform.resolvedExecutable), 'media'),
       p.join(support.path, 'media'),
+      p.join(p.dirname(Platform.resolvedExecutable), 'media'),
     ];
   }
 

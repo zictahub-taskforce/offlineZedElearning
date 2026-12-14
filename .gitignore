@@ -53,3 +53,6 @@ build
 **/Flutter/ephemeral/
 /offline_media/
 __pycache__/
+/offline_labs/
+/dist/
+/build/offline-package/

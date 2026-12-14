@@ -19,6 +19,10 @@ changes this repo.
 5. **Don't change `Runner.rc` company or product names** without moving
    learner data. It would orphan every learner's progress.
 6. **Work on `azwel-branch`.** The other branches are history.
+7. **Build virtual labs from the intended web release.** `tool/build_labs.py`
+   reads a local Laravel checkout; it does not fetch or verify the production
+   version. Use a source snapshot matching the deployed release when preparing
+   an offline bundle.
 
 ## Before you finish any change
 

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
+import '/data/labs.dart';
 import '/state/session.dart';
 import '/theme.dart';
 
@@ -162,6 +163,19 @@ class _Sidebar extends StatelessWidget {
                     '/progress',
                     location,
                   ),
+                  _NavItem(
+                    'Update lessons',
+                    Icons.system_update_alt,
+                    '/updates',
+                    location,
+                  ),
+                  if (!context.read<LabLibrary>().isEmpty)
+                    _NavItem(
+                      'Virtual labs',
+                      Icons.science_outlined,
+                      '/labs',
+                      location,
+                    ),
                   const Padding(
                     padding: EdgeInsets.fromLTRB(12, 20, 12, 8),
                     child: Text(
@@ -183,6 +197,16 @@ class _Sidebar extends StatelessWidget {
                       badgeColor: subjectStyle(s.name).$2,
                     ),
                 ],
+              ),
+            ),
+            const Divider(color: Color(0x33475569), height: 1),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+              child: _NavItem(
+                'Settings',
+                Icons.settings_outlined,
+                '/settings',
+                location,
               ),
             ),
             Padding(

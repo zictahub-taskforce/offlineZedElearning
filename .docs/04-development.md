@@ -24,6 +24,7 @@ git switch azwel-branch
 flutter pub get
 python tool/build_offline_db.py path/to/elearning.sql   # see 03-content-pipeline.md
 python tool/download_media.py                           # optional: pictures offline
+python tool/build_labs.py path/to/elearning-v2-front-end # optional: labs offline
 flutter run -d windows
 ```
 
@@ -59,13 +60,15 @@ compiles with the current Flutter shows up only in `flutter test` or
 flutter build windows --release
 ```
 
-Ship the whole `build\windows\x64\runner\Release\` folder: about 370 MB
-with pictures, or several GB with videos. It holds:
+Ship the whole `build\windows\x64\runner\Release\` folder. The app and
+pictures take about 370 MB; the current virtual-labs bundle adds about 240 MB,
+and videos add several GB. It holds:
 
 - `zedelearning_offline.exe` and the plugin DLLs, including `sqlite3.dll`
   and `video_player_win_plugin.dll`;
 - `data\flutter_assets\`: the content database, fonts and images;
 - `media\`: a copy of `offline_media/`.
+- `labs\`: a copy of `offline_labs/`, when the labs were built.
 
 Copy it to the school PC (for example into `C:\Program Files\zedElearning
 Offline\`) and make a shortcut to the exe. There is no installer yet; see

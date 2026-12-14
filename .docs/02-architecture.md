@@ -13,7 +13,8 @@ lib/
 │   ├── content_repository.dart  Read-only queries on the bundled content
 │   ├── learner_store.dart     Progress and results, read and write
 │   ├── question_marking.dart  Marking rules
-│   └── local_media.dart       Finds downloaded pictures and videos
+│   ├── local_media.dart       Finds downloaded pictures and videos
+│   └── labs.dart              Lab catalogue and loopback file server
 ├── state/
 │   └── session.dart       The learner, grade, progress and results (ChangeNotifier)
 ├── screens/               One file per page
@@ -71,7 +72,10 @@ it. The chosen grade is stored per profile as `grade_<profile id>`.
 3. Starts `LocalMedia`, which looks for downloaded media.
 4. Opens the content and learner databases.
 5. Loads the `Session`: profiles and the subject list.
-6. If any step fails, it shows an error screen instead of a blank window.
+6. Loads the optional virtual-labs catalogue from `<exe folder>\labs` or the
+   app-support `labs` folder. On Windows it initializes WebView2's writable
+   user-data folder under app support.
+7. If startup fails, it shows an error screen instead of a blank window.
 
 ## Navigation
 
@@ -90,6 +94,8 @@ profile sends the learner back to `/`.
 | `/results/:attemptId` | `ResultsScreen`: score and every answer | Yes |
 | `/progress` | `ProgressScreen` | Yes |
 | `/search` | `SearchScreen` | Yes |
+| `/labs` | `LabsScreen` | Yes |
+| `/lab/:id` | `LabScreen` | Yes |
 
 The **shell** (`widgets/app_shell.dart`) is the sidebar, with grade picker,
 subjects and lesson-count badges, plus the top bar with search and the
@@ -184,6 +190,20 @@ the learner's answers, as the 2024 version did.
 Every word typed must appear in the lesson, topic or subtopic name. Matches
 on the lesson name come first, then the learner's own grade. Queries use
 parameters, so quotes and `%` are safe.
+
+### Virtual labs (`data/labs.dart`, `screens/labs_screen.dart`, `screens/lab_screen.dart`)
+
+`tool/build_labs.py` reads the web repo's `routes/web.php` catalogue, copies
+the referenced simulation files from `public/public_html`, and vendors linked
+JavaScript/CSS libraries into `offline_labs/`. The Windows CMake install step
+copies that folder beside the executable as `labs/`. If no catalogue is found,
+the sidebar hides the labs entry.
+
+The app serves a selected lab and its sibling resources from an ephemeral HTTP
+server bound only to `127.0.0.1`; browser pages commonly fail to load sibling
+files from `file://` URLs. The embedded Windows WebView2 runtime loads that
+local address. The catalogue's integer route parameter is its current list
+position, so rebuild and ship the catalogue and files together.
 
 ## Look and feel
 

@@ -24,14 +24,27 @@ pip install beautifulsoup4
 python tool/build_offline_db.py path/to/elearning.sql
 python tool/download_media.py              # pictures
 python tool/download_media.py --videos     # pictures and videos, several GB
+python tool/build_labs.py path/to/elearning-v2-front-end  # optional virtual labs
 flutter run -d windows
 ```
 
 `build_offline_db.py` exports published lessons only. It never copies user accounts,
 answers or progress. Never ship a raw database export: it contains real people's data.
 
-Both scripts can be run again at any time to pick up new content. Media without a
+The content builders can be run again at any time to pick up new content. Media without a
 downloaded copy is streamed when there is internet.
+
+The lab builder copies the simulations listed by the web platform and saves
+their libraries for offline use. It needs the web repository and internet access
+to download those libraries the first time. Its `offline_labs/` output is
+gitignored and included in Windows release builds when present.
+
+The app also has an **Update lessons** page and a **Build installer EXE** button
+when it is running from this developer checkout. These use the live offline
+content API described in [.docs/03-content-pipeline.md](.docs/03-content-pipeline.md).
+The web API endpoint must be deployed before these actions can download current
+content. Its base URL is configurable under **Settings > Content server** and
+defaults to `https://elearningzambia.com/api/offline/v1/`.
 
 ## Release
 
@@ -40,7 +53,7 @@ flutter build windows --release
 ```
 
 Ship the whole `build/windows/x64/runner/Release` folder. It includes the content and
-whatever is in `offline_media/`.
+copies of `offline_media/` and `offline_labs/` when those folders exist.
 
 ## How it fits together
 
