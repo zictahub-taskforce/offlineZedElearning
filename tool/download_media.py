@@ -30,6 +30,22 @@ def media_paths(db, videos):
                        ("questions", "question_text"), ("questions", "options"), ("questions", "correct_answer")):
         for (html,) in db.execute(f"SELECT {col} FROM {table} WHERE {col} LIKE ?", (f"%{MEDIA_BASE_URL}%",)):
             paths.update(urllib.parse.unquote(p) for p in embedded.findall(html))
+    # Practical activities and drag-and-drop questions keep a separate main
+    # image path rather than referencing it from HTML or the media table.
+    for table in ("texts", "questions"):
+        for (raw,) in db.execute(f"SELECT main_image FROM {table} WHERE COALESCE(main_image, '') <> ''"):
+            value = str(raw).strip()
+            if value.startswith(MEDIA_BASE_URL):
+                value = value[len(MEDIA_BASE_URL):]
+            elif value.startswith("/storage/"):
+                value = value[len("/storage/"):]
+            elif value.startswith("https://") or value.startswith("http://"):
+                parsed = urllib.parse.urlparse(value)
+                value = urllib.parse.unquote(parsed.path.removeprefix("/storage/"))
+            else:
+                value = value.lstrip("/")
+            if value and ".." not in value.split("/"):
+                paths.add(urllib.parse.unquote(value))
     if not videos:  # some authors embed videos directly in the lesson text
         paths = {p for p in paths if not p.lower().endswith((".mp4", ".webm", ".mov", ".mpeg", ".ogg"))}
     return sorted(p for p in paths if ".." not in p)

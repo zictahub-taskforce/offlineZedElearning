@@ -60,6 +60,53 @@ void main() {
     expect(earned(q, 'False'), 0);
   });
 
+  test('short answer accepts every published answer regardless of case', () {
+    final q = question(
+      'shortanswer',
+      correct: jsonEncode(['heart', 'cardiac muscle']),
+    );
+    expect(earned(q, 'HEART'), 1);
+    expect(earned(q, ' cardiac   muscle '), 1);
+    expect(earned(q, 'lung'), 0);
+    expect(review(q, 'lung').correct, 'heart / cardiac muscle');
+  });
+
+  test('drag and drop scores each piece in its matching region', () {
+    final q = Question.fromRow({
+      'question_id': 2,
+      'question_text': 'Arrange these parts',
+      'question_type': 'draganddrop',
+      'correct_answer': null,
+      'selections': jsonEncode({
+        'canvasW': 200,
+        'canvasH': 100,
+        'rects': [
+          {'x': 0, 'y': 0, 'width': 40, 'height': 30},
+          {'x': 60, 'y': 0, 'width': 40, 'height': 30},
+        ],
+      }),
+    });
+    expect(markAnswer(q, {0: 0, 1: 0}).earned, 1);
+    expect(markAnswer(q, {0: 0, 1: 1}).earned, 2);
+    expect(markAnswer(q, {0: 1, 1: 0}).earned, 0);
+    expect(markAnswer(q, {}).outOf, 2);
+  });
+
+  test(
+    'drag and drop layout accepts legacy region lists and negative sizes',
+    () {
+      final layout = DragDropLayout.parse(
+        jsonEncode([
+          {'x': 80, 'y': 50, 'width': -30, 'height': -20},
+        ]),
+      );
+      expect(layout.regions.single.x, 50);
+      expect(layout.regions.single.y, 30);
+      expect(layout.regions.single.width, 30);
+      expect(layout.regions.single.height, 20);
+    },
+  );
+
   test('checklist earns a mark per correct option', () {
     final q = question(
       'checklist',

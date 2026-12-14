@@ -241,7 +241,6 @@ final class OfflineContentPublisher
             'DELETE FROM lesson_assessments WHERE lesson_phase_id NOT IN (SELECT lesson_phase_id FROM lesson_phases) OR assessment_id NOT IN (SELECT assessment_id FROM assessments)',
             'DELETE FROM assessments WHERE assessment_id NOT IN (SELECT assessment_id FROM lesson_assessments)',
             'DELETE FROM questions WHERE assessment_id NOT IN (SELECT assessment_id FROM assessments)',
-            "DELETE FROM questions WHERE question_type IN ('draganddrop', 'drag_and_drop', 'dragdrop')",
             'DELETE FROM assessments WHERE assessment_id NOT IN (SELECT assessment_id FROM questions)',
             'DELETE FROM lesson_assessments WHERE assessment_id NOT IN (SELECT assessment_id FROM assessments)',
         ]);
@@ -266,7 +265,8 @@ final class OfflineContentPublisher
         foreach ($rows as $row) {
             $type = self::QUESTION_ALIASES[$row['question_type']] ?? $row['question_type'];
             $correct = $row['correct_answer'];
-            if (in_array($type, ['checklist', 'fillintheblanksnew'], true)) {
+            if (in_array($type, ['checklist', 'fillintheblanksnew'], true)
+                || ($type === 'shortanswer' && is_string($correct) && str_starts_with($correct, '['))) {
                 $correct = $this->jsonList($correct);
             } elseif (is_string($correct) && str_starts_with($correct, '[')) {
                 $decoded = json_decode($correct, true);

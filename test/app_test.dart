@@ -201,6 +201,53 @@ void main() {
     expect(session.lessonsCompleted, 1);
   });
 
+  testWidgets('lesson rows show saved progress as a percentage and bar', (
+    tester,
+  ) async {
+    await start(tester);
+    final profile = (await tester.runAsync(
+      () => session.addProfile('Progress list learner'),
+    ))!;
+    await tester.runAsync(() => session.signIn(profile));
+    final subject = session.gradeSubjects.first;
+    final topic = (await tester.runAsync(
+      () => session.content.outline(subject.syllabusId),
+    ))!.first;
+    final lessonRef = topic.lessons.first;
+    final lesson = (await tester.runAsync(
+      () => session.content.lesson(lessonRef.id),
+    ))!;
+
+    await go(tester, '/subject/${subject.syllabusId}');
+    final row = find
+        .ancestor(
+          of: find.text(lessonRef.name).first,
+          matching: find.byType(ListTile),
+        )
+        .first;
+    expect(
+      find.descendant(of: row, matching: find.text('0% complete')),
+      findsOneWidget,
+    );
+
+    await tester.runAsync(() => session.reachPhase(lesson, 0));
+    await tester.pump();
+    final percent = session.lessonProgress(lesson.id)!.percent;
+    expect(
+      find.descendant(of: row, matching: find.text('$percent% complete')),
+      findsOneWidget,
+    );
+    final bar = tester.widget<LinearProgressIndicator>(
+      find.descendant(of: row, matching: find.byType(LinearProgressIndicator)),
+    );
+    expect(bar.value, percent / 100);
+
+    await tester.runAsync(() async {
+      session.signOut();
+      await session.removeProfile(profile);
+    });
+  });
+
   testWidgets('an exam keeps its questions while being answered', (
     tester,
   ) async {
@@ -251,6 +298,14 @@ void main() {
     await tester.tap(find.byType(InkWell).last);
     expect(answer, '<p>Two</p>');
 
+    await show(Question(id: 4, type: 'trueorfalse', text: ''));
+    await tester.tap(find.byType(InkWell).first);
+    expect(answer, 'True');
+
+    await show(Question(id: 5, type: 'shortanswer', text: ''));
+    await tester.enterText(find.byType(TextField), 'My answer');
+    expect(answer, 'My answer');
+
     await show(
       Question(id: 2, type: 'checklist', text: '', options: ['a', 'b', 'c']),
     );
@@ -275,6 +330,44 @@ void main() {
     await tester.pump();
     await tester.enterText(find.byType(TextField).last, 'water');
     expect(answer, {1: 'Plants', 3: 'water'});
+
+    await show(
+      Question(
+        id: 6,
+        type: 'draganddrop',
+        text: '',
+        selections: const {
+          'canvasW': 200,
+          'canvasH': 100,
+          'rects': [
+            {'x': 10, 'y': 10, 'width': 50, 'height': 40},
+            {'x': 120, 'y': 10, 'width': 50, 'height': 40},
+          ],
+        },
+      ),
+    );
+    expect(find.byKey(const ValueKey('dragdrop-piece-0')), findsOneWidget);
+    expect(find.byKey(const ValueKey('dragdrop-region-0')), findsOneWidget);
+    await tester.dragFrom(
+      tester.getCenter(find.byKey(const ValueKey('dragdrop-piece-0'))),
+      tester.getCenter(find.byKey(const ValueKey('dragdrop-region-0'))) -
+          tester.getCenter(find.byKey(const ValueKey('dragdrop-piece-0'))),
+    );
+    await tester.pumpAndSettle();
+    expect(answer, {0: 0});
+    expect(
+      find.byKey(const ValueKey('dragdrop-placed-piece-0')),
+      findsOneWidget,
+    );
+    await tester.dragFrom(
+      tester.getCenter(find.byKey(const ValueKey('dragdrop-placed-piece-0'))),
+      tester.getCenter(find.byKey(const ValueKey('dragdrop-region-1'))) -
+          tester.getCenter(
+            find.byKey(const ValueKey('dragdrop-placed-piece-0')),
+          ),
+    );
+    await tester.pumpAndSettle();
+    expect(answer, {1: 0});
   });
 
   testWidgets('screens fit a narrow window', (tester) async {

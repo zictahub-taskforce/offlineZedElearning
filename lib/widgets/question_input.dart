@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '/data/models.dart';
 import '/theme.dart';
 import 'content_html.dart';
+import 'drag_drop_activity.dart';
 
 /// The answer controls for one question. See `markAnswer` for what [answer]
 /// holds for each type. Give it a key per question so text fields reset.
@@ -20,6 +21,7 @@ class QuestionInput extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final currentAnswer = answer;
     switch (question.type) {
       case 'trueorfalse' || 'multiplechoice':
         final options = question.type == 'trueorfalse'
@@ -64,6 +66,19 @@ class QuestionInput extends StatelessWidget {
                 ),
               ),
           ],
+        );
+      case 'draganddrop' || 'drag_and_drop' || 'dragdrop':
+        return DragDropActivity(
+          image: question.mainImage,
+          selections: question.selections,
+          initialPlacements: currentAnswer is Map
+              ? {
+                  for (final entry in currentAnswer.entries)
+                    if (entry.key is int && entry.value is int)
+                      entry.key as int: entry.value as int,
+                }
+              : const {},
+          onChanged: onChanged,
         );
       case 'fillintheblanksnew':
         final typed = {...?(answer as Map<int, String>?)};

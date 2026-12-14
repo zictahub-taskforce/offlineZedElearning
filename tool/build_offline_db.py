@@ -46,8 +46,6 @@ PRUNE = [f"DELETE FROM {t} WHERE deleted_at IS NOT NULL" for t in CONTENT_TABLES
     " OR assessment_id NOT IN (SELECT assessment_id FROM assessments)",
     "DELETE FROM assessments WHERE assessment_id NOT IN (SELECT assessment_id FROM lesson_assessments)",
     "DELETE FROM questions WHERE assessment_id NOT IN (SELECT assessment_id FROM assessments)",
-    # Drag-and-drop needs image pieces that only exist on the server.
-    "DELETE FROM questions WHERE question_type IN ('draganddrop', 'drag_and_drop', 'dragdrop')",
     "DELETE FROM assessments WHERE assessment_id NOT IN (SELECT assessment_id FROM questions)",
     "DELETE FROM lesson_assessments WHERE assessment_id NOT IN (SELECT assessment_id FROM assessments)",
 ]
@@ -119,7 +117,9 @@ def fix_content(db):
                       " FROM questions").fetchall()
     for qid, qtype, options, correct, words, answers in rows:
         qtype = QUESTION_TYPES.get(qtype, qtype)
-        if qtype in ("checklist", "fillintheblanksnew"):
+        if qtype in ("checklist", "fillintheblanksnew") or (
+            qtype == "shortanswer" and correct and correct.startswith("[")
+        ):
             correct = fix_json_list(correct)
         else:
             if correct and correct.startswith("["):  # newer rows wrap the single answer in a list

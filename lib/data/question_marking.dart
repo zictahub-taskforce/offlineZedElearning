@@ -37,6 +37,25 @@ Mark markAnswer(Question q, Object? answer) {
           ? answer.map((a) => _key('$a')).toSet()
           : const <String>{};
       return Mark(chosen.intersection(correct).length, correct.length);
+    case 'shortanswer':
+      final accepted = q.acceptedAnswers;
+      if (accepted.isEmpty) return const Mark(0, 0);
+      if (answer is! String || _key(answer).isEmpty) return const Mark(0, 1);
+      return Mark(
+        accepted.any((value) => _key(answer) == _key(value)) ? 1 : 0,
+        1,
+      );
+    case 'draganddrop':
+    case 'drag_and_drop':
+    case 'dragdrop':
+      final regions = DragDropLayout.parse(q.selections).regions;
+      if (regions.isEmpty) return const Mark(0, 0);
+      final placements = answer is Map ? answer : const {};
+      var earned = 0;
+      for (var i = 0; i < regions.length; i++) {
+        if (_integer(placements[i]) == i) earned++;
+      }
+      return Mark(earned, regions.length);
     default:
       final correct = q.correctAnswer;
       // A few questions were published without an answer and can't be marked.
@@ -71,6 +90,19 @@ MarkedAnswer review(Question q, Object? answer) {
 String _describe(Question q, Object answer) {
   const escape = HtmlEscape();
   return switch (answer) {
+    Map m
+        when q.type == 'draganddrop' ||
+            q.type == 'drag_and_drop' ||
+            q.type == 'dragdrop' =>
+      m.entries
+          .map((entry) {
+            final region = _integer(entry.key);
+            final piece = _integer(entry.value);
+            if (region == null || piece == null) return '';
+            return 'Region ${region + 1} <- Piece ${piece + 1}';
+          })
+          .where((line) => line.isNotEmpty)
+          .join('<br>'),
     Map m =>
       q.blanks
           .map((w) => escape.convert('${m[w.id] ?? ''}'.trim()))
@@ -86,7 +118,19 @@ String _describeCorrect(Question q) => switch (q.type) {
   'fillintheblanksnew' => q.blanks.map((w) => w.word).join(', '),
   'checklist' => q.correctOptions.join('<br>'),
   'trueorfalse' => _key(q.correctAnswer ?? '') == 'true' ? 'True' : 'False',
+  'shortanswer' =>
+    q.acceptedAnswers.map(const HtmlEscape().convert).join(' / '),
+  'draganddrop' ||
+  'drag_and_drop' ||
+  'dragdrop' => 'Place each piece in the matching space.',
   _ => q.correctAnswer ?? '',
+};
+
+int? _integer(Object? value) => switch (value) {
+  int i => i,
+  num n => n.toInt(),
+  String s => int.tryParse(s),
+  _ => null,
 };
 
 /// A few stored answers drop the option's letter ("CPU" for "D. CPU").

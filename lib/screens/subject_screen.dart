@@ -153,6 +153,11 @@ class _LessonTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final session = context.watch<Session>();
     final percent = session.lessonProgress(lesson.id)?.percent ?? 0;
+    final progressColor = percent >= 100
+        ? Brand.success
+        : percent > 0
+        ? Brand.orange
+        : Brand.blue;
     final best = lesson.assessmentId == null
         ? null
         : session.bestAttempt(lesson.assessmentId!);
@@ -172,6 +177,23 @@ class _LessonTile extends StatelessWidget {
             )
           : const Icon(Icons.circle_outlined, color: Color(0xFFB8C2CE)),
       title: Text(lesson.name),
+      subtitle: Padding(
+        padding: const EdgeInsets.only(top: 7),
+        child: Row(
+          children: [
+            Expanded(child: ProgressBar(percent / 100, color: progressColor)),
+            const SizedBox(width: 10),
+            Text(
+              '$percent% complete',
+              style: TextStyle(
+                color: percent >= 100 ? Brand.success : Brand.muted,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      ),
       trailing: lesson.assessmentId == null
           ? null
           : TextButton(

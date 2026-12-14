@@ -106,6 +106,9 @@ class ContentBlock {
     this.mediaUrl = '',
     this.name = '',
     this.textPosition = 'bottom',
+    this.practicalTip = '',
+    this.activityImage = '',
+    this.activitySelections,
   });
 
   final String html;
@@ -116,7 +119,14 @@ class ContentBlock {
   /// Where [html] goes relative to the media: top, bottom, left or right.
   final String textPosition;
 
+  /// Interactive lesson activity fields from a practical activity text row.
+  final String practicalTip;
+  final String activityImage;
+  final Object? activitySelections;
+
   bool get hasMedia => mediaUrl.isNotEmpty;
+  bool get hasPracticalActivity =>
+      activityImage.isNotEmpty && activitySelections != null;
   bool get isImage => mediaType.startsWith('image/');
   bool get isVideo => mediaType.startsWith('video/');
 }
@@ -130,6 +140,8 @@ class Question {
     this.correctAnswer,
     this.words = const [],
     this.hint = '',
+    this.selections,
+    this.mainImage = '',
   });
 
   factory Question.fromRow(Map<String, Object?> row) {
@@ -147,6 +159,8 @@ class Question {
           BlankWord(w['id'] as int, '${w['word']}', blanks.contains(w['id'])),
       ],
       hint: row['hint'] as String? ?? '',
+      selections: _decodeJson(row['selections']),
+      mainImage: row['main_image'] as String? ?? '',
     );
   }
 
@@ -160,9 +174,20 @@ class Question {
   /// HTML, or for a checklist a JSON list of HTML.
   final String? correctAnswer;
 
+  /// A short-answer question may accept several equivalent answers.
+  List<String> get acceptedAnswers {
+    final answers = _list(correctAnswer).whereType<String>().toList();
+    if (type == 'shortanswer' && answers.isNotEmpty) return answers;
+    return correctAnswer == null ? const [] : [correctAnswer!];
+  }
+
   /// The sentence of a fill-in-the-blank question.
   final List<BlankWord> words;
   final String hint;
+
+  /// Drag-and-drop puzzle geometry and its uploaded background image.
+  final Object? selections;
+  final String mainImage;
 
   Iterable<BlankWord> get blanks => words.where((w) => w.isBlank);
   List<String> get correctOptions =>
@@ -186,6 +211,84 @@ List<dynamic> _list(Object? json) {
     return const [];
   }
 }
+
+Object? _decodeJson(Object? value) {
+  if (value is! String || value.isEmpty) return value;
+  try {
+    return jsonDecode(value);
+  } on FormatException {
+    return value;
+  }
+}
+
+class DragDropRegion {
+  const DragDropRegion(this.x, this.y, this.width, this.height);
+
+  final double x;
+  final double y;
+  final double width;
+  final double height;
+}
+
+class DragDropLayout {
+  const DragDropLayout({
+    required this.canvasWidth,
+    required this.canvasHeight,
+    required this.regions,
+  });
+
+  final double canvasWidth;
+  final double canvasHeight;
+  final List<DragDropRegion> regions;
+
+  factory DragDropLayout.parse(
+    Object? raw, {
+    double defaultWidth = 600,
+    double defaultHeight = 600,
+  }) {
+    var parsed = _decodeJson(raw);
+    var width = defaultWidth;
+    var height = defaultHeight;
+    Object? rawRegions;
+    if (parsed is List) {
+      rawRegions = parsed;
+    } else if (parsed is Map) {
+      width = _number(parsed['canvasW']) ?? defaultWidth;
+      height = _number(parsed['canvasH']) ?? defaultHeight;
+      rawRegions = parsed['rects'];
+    }
+    final regions = <DragDropRegion>[];
+    if (rawRegions is List) {
+      for (final item in rawRegions) {
+        if (item is! Map) continue;
+        final x = _number(item['x']);
+        final y = _number(item['y']);
+        final rawW = _number(item['width']);
+        final rawH = _number(item['height']);
+        if (x == null || y == null || rawW == null || rawH == null) continue;
+        regions.add(
+          DragDropRegion(
+            rawW < 0 ? x + rawW : x,
+            rawH < 0 ? y + rawH : y,
+            rawW.abs(),
+            rawH.abs(),
+          ),
+        );
+      }
+    }
+    return DragDropLayout(
+      canvasWidth: width > 0 ? width : defaultWidth,
+      canvasHeight: height > 0 ? height : defaultHeight,
+      regions: regions,
+    );
+  }
+}
+
+double? _number(Object? value) => switch (value) {
+  num n => n.toDouble(),
+  String s => double.tryParse(s),
+  _ => null,
+};
 
 class LessonProgress {
   const LessonProgress(this.lessonId, this.phaseId, this.percent, this.updated);

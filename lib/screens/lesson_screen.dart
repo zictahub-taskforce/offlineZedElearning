@@ -10,6 +10,7 @@ import '/state/session.dart';
 import '/theme.dart';
 import '/widgets/common.dart';
 import '/widgets/content_html.dart';
+import '/widgets/drag_drop_activity.dart';
 import '/widgets/media_video.dart';
 
 class LessonScreen extends StatelessWidget {
@@ -253,6 +254,36 @@ class _Block extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (block.hasPracticalActivity) {
+      return Panel(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (block.html.isNotEmpty) ...[
+              ContentHtml(block.html),
+              const SizedBox(height: 16),
+            ],
+            if (block.practicalTip.isNotEmpty) ...[
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFE7F8F0),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: ContentHtml(block.practicalTip),
+              ),
+              const SizedBox(height: 16),
+            ],
+            DragDropActivity(
+              image: block.activityImage,
+              selections: block.activitySelections,
+              showCheck: true,
+              defaultCanvasHeight: 450,
+            ),
+          ],
+        ),
+      );
+    }
     final text = block.html.isEmpty ? null : ContentHtml(block.html);
     if (!block.hasMedia) return text ?? const SizedBox.shrink();
     final media = Align(alignment: Alignment.centerLeft, child: _media());
