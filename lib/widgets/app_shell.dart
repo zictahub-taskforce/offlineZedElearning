@@ -123,6 +123,8 @@ class _TopBar extends StatelessWidget {
               label: const Text('Sign out'),
               style: OutlinedButton.styleFrom(
                 foregroundColor: Colors.white,
+                backgroundColor: Colors.white.withValues(alpha: 0.08),
+                overlayColor: Colors.white.withValues(alpha: 0.12),
                 side: BorderSide(color: Colors.white.withValues(alpha: 0.55)),
                 padding: const EdgeInsets.symmetric(
                   horizontal: 14,
@@ -180,7 +182,18 @@ class _Sidebar extends StatelessWidget {
               child: ListView(
                 padding: const EdgeInsets.symmetric(horizontal: 10),
                 children: [
-                  _NavItem('Home', Icons.home_outlined, '/home', location),
+                  _NavItem(
+                    'All grades',
+                    Icons.home_outlined,
+                    '/landing',
+                    location,
+                  ),
+                  _NavItem(
+                    'My grade',
+                    Icons.school_outlined,
+                    '/home',
+                    location,
+                  ),
                   _NavItem(
                     'My progress',
                     Icons.insights_outlined,
@@ -258,7 +271,7 @@ class BrandName extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final home = context.read<Session>().profile == null ? '/' : '/home';
+    final home = context.read<Session>().profile == null ? '/' : '/landing';
     return Tooltip(
       message: 'Go to home',
       child: Material(

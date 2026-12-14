@@ -23,11 +23,10 @@ class HomeScreen extends StatelessWidget {
       children: [
         _Greeting(
           name: name,
-          message: unfinished.isEmpty
-              ? 'Pick a subject in ${session.grade.name} to start.'
-              : 'Carry on with a lesson, or pick a subject.',
+          title: 'Welcome to ${session.grade.name}',
+          message: 'Pick up where you left off or explore your subjects.',
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 22),
         CardGrid.stats(
           children: [
             StatCard.lessons('${_sum(session, (s) => s.lessonIds.length)}'),
@@ -68,11 +67,16 @@ class HomeScreen extends StatelessWidget {
 int _sum(Session session, int Function(Subject) count) =>
     session.gradeSubjects.fold(0, (sum, s) => sum + count(s));
 
-/// The green welcome card from the web platform's dashboard.
+/// Welcome hero inspired by the live site's landing page.
 class _Greeting extends StatelessWidget {
-  const _Greeting({required this.name, required this.message});
+  const _Greeting({
+    required this.name,
+    required this.title,
+    required this.message,
+  });
 
   final String name;
+  final String title;
   final String message;
 
   @override
@@ -85,47 +89,137 @@ class _Greeting extends StatelessWidget {
         color: Colors.white.withValues(alpha: opacity),
       ),
     );
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(16),
-      child: ColoredBox(
-        color: Brand.green,
-        child: Stack(
-          children: [
-            Positioned(right: -50, top: -50, child: circle(200, 0.22)),
-            Positioned(right: 120, bottom: -40, child: circle(130, 0.14)),
-            Positioned(
-              right: 36,
-              bottom: 0,
-              child: Image.asset(
-                'assets/images/student.png',
-                height: 138,
-                excludeFromSemantics: true,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth < 650;
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(20),
+          child: DecoratedBox(
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [Color(0xFF0C4A6E), Color(0xFF07577B)],
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(28, 38, 210, 38),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Hello, $name',
-                    style: Theme.of(
-                      context,
-                    ).textTheme.displaySmall?.copyWith(color: Brand.navy),
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: Image.asset(
+                    'assets/images/pattern.png',
+                    fit: BoxFit.cover,
+                    opacity: const AlwaysStoppedAnimation(.13),
                   ),
-                  const SizedBox(height: 6),
-                  Text(
-                    message,
-                    style: const TextStyle(fontSize: 18, color: Brand.navy),
+                ),
+                Positioned(right: -55, top: -70, child: circle(230, 0.07)),
+                Positioned(left: -70, bottom: -110, child: circle(240, 0.06)),
+                Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    28,
+                    30,
+                    compact ? 28 : 205,
+                    compact ? 140 : 32,
                   ),
-                ],
-              ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 15,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: .12),
+                          borderRadius: BorderRadius.circular(24),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: .24),
+                          ),
+                        ),
+                        child: Text(
+                          'ZM  ${_timeGreeting()}, $name',
+                          style: const TextStyle(
+                            color: Color(0xFFE0F2FE),
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      Text(
+                        title,
+                        style: Theme.of(context).textTheme.displaySmall
+                            ?.copyWith(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w800,
+                              height: 1.04,
+                            ),
+                      ),
+                      const SizedBox(height: 12),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 500),
+                        child: Text(
+                          message,
+                          style: const TextStyle(
+                            color: Color(0xFFBAE6FD),
+                            fontSize: 16,
+                            height: 1.5,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Positioned(
+                  right: compact ? 8 : 28,
+                  bottom: 0,
+                  child: Image.asset(
+                    'assets/images/student.png',
+                    height: compact ? 122 : 206,
+                    excludeFromSemantics: true,
+                  ),
+                ),
+                if (!compact)
+                  const Positioned(right: 20, top: 25, child: _AlignedBadge()),
+              ],
             ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
+}
+
+String _timeGreeting() {
+  final hour = DateTime.now().hour;
+  if (hour < 5) return 'Studying late';
+  if (hour < 12) return 'Good morning';
+  if (hour < 17) return 'Good afternoon';
+  if (hour < 21) return 'Good evening';
+  return 'Burning the midnight oil';
+}
+
+class _AlignedBadge extends StatelessWidget {
+  const _AlignedBadge();
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+    decoration: BoxDecoration(
+      color: Colors.white.withValues(alpha: .12),
+      borderRadius: BorderRadius.circular(14),
+      border: Border.all(color: Colors.white.withValues(alpha: .2)),
+    ),
+    child: const Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(Icons.menu_book_rounded, color: Colors.white, size: 19),
+        SizedBox(width: 8),
+        Text(
+          'Aligned to ECZ',
+          style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
+        ),
+      ],
+    ),
+  );
 }
 
 class _ContinueCard extends StatelessWidget {

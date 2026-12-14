@@ -28,7 +28,7 @@ class _ProfilesScreenState extends State<ProfilesScreen> {
 
   Future<void> _open(Profile profile) async {
     await context.read<Session>().signIn(profile);
-    if (mounted) context.go('/home');
+    if (mounted) context.go('/landing');
   }
 
   Future<void> _add() async {

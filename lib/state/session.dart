@@ -44,7 +44,7 @@ class Session extends ChangeNotifier {
 
   late final List<Grade> grades = {
     for (final s in subjects) s.gradeId: Grade(s.gradeId, s.gradeName),
-  }.values.toList();
+  }.values.toList()..sort((a, b) => a.id.compareTo(b.id));
 
   final List<Profile> _profiles;
   List<Profile> get profiles => List.unmodifiable(_profiles);
