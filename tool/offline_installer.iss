@@ -1,6 +1,7 @@
 #define ReleaseDir GetEnv("OFFLINE_RELEASE_DIR")
 #define AppVersion GetEnv("OFFLINE_APP_VERSION")
 #define OutputDir GetEnv("OFFLINE_OUTPUT_DIR")
+#define OutputBaseFilename GetEnv("OFFLINE_OUTPUT_BASE_FILENAME")
 
 [Setup]
 AppId={{8B46968A-A949-48EF-9E00-A766DAE414EA}
@@ -10,7 +11,7 @@ AppPublisher=ZICTA
 DefaultDirName={autopf}\zedElearning Offline
 DefaultGroupName=zedElearning Offline
 OutputDir={#OutputDir}
-OutputBaseFilename=zedElearningOfflineSetup
+OutputBaseFilename={#OutputBaseFilename}
 ArchitecturesInstallIn64BitMode=x64
 PrivilegesRequired=admin
 Compression=lzma2/ultra64

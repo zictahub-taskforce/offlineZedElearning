@@ -43,8 +43,8 @@ The app also has an **Update lessons** page and a **Build installer EXE** button
 when it is running from this developer checkout. These use the live offline
 content API described in [.docs/03-content-pipeline.md](.docs/03-content-pipeline.md).
 The web API endpoint must be deployed before these actions can download current
-content. Its base URL is configurable under **Settings > Content server** and
-defaults to `https://elearningzambia.com/api/offline/v1/`.
+content. Its website address is configurable under **Settings > Website address**
+and defaults to `https://elearningzambia.com`.
 
 ## Release
 

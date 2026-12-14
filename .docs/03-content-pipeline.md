@@ -153,11 +153,11 @@ finished bundle runs offline.
 
 ## Live updates and installer build
 
-The app's **Update lessons** page downloads the latest content from
-`OFFLINE_CONTENT_BASE` (default `https://elearningzambia.com/api/offline/v1/`).
-The base URL can be changed under **Settings > Content server**. Changes require
-confirmation and are saved on that computer; only secure HTTPS URLs are accepted.
-The selected URL is used for both lesson updates and installer builds.
+The app's **Update lessons** page downloads the latest content from the website
+selected under **Settings > Website address** (default `https://elearningzambia.com`).
+The app appends `/api/offline/v1/` when it contacts the website. Address changes
+require confirmation, are saved on that computer, and must use HTTPS. The same
+website is used for lesson updates and installer builds.
 The API must publish `manifest.json` and the matching content-only SQLite file
 and media/lab files. Every listed file includes a relative path, byte size and
 SHA-256 digest. The app stages and verifies downloads, then activates the
@@ -187,11 +187,13 @@ Files are served from the same host, and file paths are limited to `media/`
 and `labs/`. Generate this manifest from a verified content-only snapshot and
 publish the database and files before publishing the manifest.
 
-On the developer computer, run the app from this repository and choose
-**Update lessons > Build installer EXE**. The button runs
-`tool/build_offline_package.ps1`, which downloads the same manifest snapshot,
-builds the release app, and creates `dist/zedElearningOfflineSetup.exe` with
-Inno Setup 6. Flutter and Inno Setup 6 must be installed on that computer.
+In **Settings**, **Update all content** checks the selected website and starts
+downloading the newest complete content release. The **Update lessons** page
+also remains available in the main navigation. In a developer checkout, Settings
+also shows **Build installer EXE**. It asks where to save the setup file, then
+`tool/build_offline_package.ps1` downloads the live content snapshot and compiles
+the current Windows app with that content. Flutter and Inno Setup 6 must be
+installed on the developer computer.
 
 The privacy-safe Laravel API implementation is in the sibling web checkout at
 `C:\Users\mulum\Desktop\Lab\MOE\elearning-v2-front-end`. Its routes expose

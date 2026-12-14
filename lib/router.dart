@@ -59,7 +59,14 @@ GoRouter buildRouter(Session session) {
           tab('/home', const HomeScreen()),
           tab('/progress', const ProgressScreen()),
           tab('/search', const SearchScreen()),
-          tab('/updates', const ContentUpdateScreen()),
+          GoRoute(
+            path: '/updates',
+            pageBuilder: (_, state) => NoTransitionPage(
+              child: ContentUpdateScreen(
+                autoDownload: state.uri.queryParameters['download'] == '1',
+              ),
+            ),
+          ),
           tab('/settings', const SettingsScreen()),
           tab('/labs', const LabsScreen()),
           page('/lab', LabScreen.new),

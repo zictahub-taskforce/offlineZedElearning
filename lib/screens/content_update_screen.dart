@@ -1,9 +1,7 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:path/path.dart' as p;
+import 'package:go_router/go_router.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '/data/content_updates.dart';
@@ -12,7 +10,9 @@ import '/widgets/common.dart';
 
 /// Downloads the latest published content bundle without touching learner data.
 class ContentUpdateScreen extends StatefulWidget {
-  const ContentUpdateScreen({super.key});
+  const ContentUpdateScreen({super.key, this.autoDownload = false});
+
+  final bool autoDownload;
 
   @override
   State<ContentUpdateScreen> createState() => _ContentUpdateScreenState();
@@ -25,26 +25,24 @@ class _ContentUpdateScreenState extends State<ContentUpdateScreen> {
   bool _checking = true;
   bool _downloading = false;
   bool _ready = false;
-  bool _building = false;
-  bool _buildDone = false;
   String? _error;
   int _received = 0;
   int _total = 0;
-  String? _projectRoot;
-  String _buildLog = '';
 
   @override
   void initState() {
     super.initState();
-    _projectRoot = _findProjectRoot();
     unawaited(_initializeService());
   }
 
   Future<void> _initializeService() async {
-    final baseUri = await ContentServerSettings.load();
+    final websiteUri = await ContentServerSettings.load();
     if (!mounted) return;
-    _service = ContentUpdateService(baseUri: baseUri);
+    _service = ContentUpdateService(websiteUri: websiteUri);
     await _check();
+    if (mounted && widget.autoDownload && _current == false) {
+      await _download();
+    }
   }
 
   @override
@@ -122,84 +120,6 @@ class _ContentUpdateScreenState extends State<ContentUpdateScreen> {
     await windowManager.close();
   }
 
-  String? _findProjectRoot() {
-    if (!Platform.isWindows) return null;
-    var directory = Directory(p.dirname(Platform.resolvedExecutable));
-    while (true) {
-      final candidate = File(
-        p.join(directory.path, 'tool', 'build_offline_package.ps1'),
-      );
-      if (File(p.join(directory.path, 'pubspec.yaml')).existsSync() &&
-          candidate.existsSync()) {
-        return directory.path;
-      }
-      final parent = directory.parent;
-      if (parent.path == directory.path) return null;
-      directory = parent;
-    }
-  }
-
-  Future<void> _buildInstaller() async {
-    final projectRoot = _projectRoot;
-    final service = _service;
-    if (projectRoot == null || service == null || _building) return;
-    setState(() {
-      _building = true;
-      _buildDone = false;
-      _buildLog = '';
-      _error = null;
-    });
-    try {
-      final script = p.join(projectRoot, 'tool', 'build_offline_package.ps1');
-      final process = await Process.start('powershell.exe', [
-        '-NoProfile',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-File',
-        script,
-        '-ManifestUrl',
-        service.baseUri.resolve('manifest.json').toString(),
-      ], workingDirectory: projectRoot);
-      process.stdout
-          .transform(utf8.decoder)
-          .transform(const LineSplitter())
-          .listen(_appendBuildLog);
-      process.stderr
-          .transform(utf8.decoder)
-          .transform(const LineSplitter())
-          .listen(_appendBuildLog);
-      final code = await process.exitCode;
-      if (!mounted) return;
-      setState(() {
-        _building = false;
-        _buildDone = code == 0;
-        if (code != 0) {
-          _error =
-              'Installer build failed (exit code $code). See the build window for details.';
-        }
-      });
-    } on Object catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _building = false;
-        _error = 'Could not start the installer build: $error';
-      });
-    }
-  }
-
-  void _appendBuildLog(String line) {
-    if (!mounted) return;
-    setState(() {
-      final lines = [
-        ..._buildLog.split('\n').where((line) => line.isNotEmpty),
-        line,
-      ];
-      _buildLog = lines
-          .skip(lines.length > 4 ? lines.length - 4 : 0)
-          .join('\n');
-    });
-  }
-
   @override
   Widget build(BuildContext context) {
     final manifest = _manifest;
@@ -210,9 +130,9 @@ class _ContentUpdateScreenState extends State<ContentUpdateScreen> {
         Text('Update lessons', style: text.displaySmall),
         const SizedBox(height: 6),
         const Text(
-          'Connect to the internet to download the latest lessons, pictures, '
-          'videos and virtual labs. If the connection drops, reconnect and resume; '
-          'downloaded portions are kept. Learner progress and results stay on this computer.',
+          'Download the latest lessons, pictures, videos and virtual labs. '
+          'If the connection drops, reconnect and resume; downloaded portions '
+          'are kept. Learner progress and results stay on this computer.',
           style: TextStyle(color: Brand.muted),
         ),
         const SizedBox(height: 24),
@@ -223,37 +143,46 @@ class _ContentUpdateScreenState extends State<ContentUpdateScreen> {
               if (_checking) ...[
                 const LinearProgressIndicator(),
                 const SizedBox(height: 16),
-                const Text('Checking for published content updates…'),
+                const Text('Checking the website for updates…'),
               ] else if (_error != null) ...[
                 Text(
                   _manifest == null
-                      ? 'Could not check for updates'
+                      ? 'We could not reach the website'
                       : 'Download interrupted',
-                  style: TextStyle(fontWeight: FontWeight.w700),
+                  style: const TextStyle(fontWeight: FontWeight.w700),
                 ),
                 const SizedBox(height: 8),
-                SelectableText(
-                  _error!,
+                Text(
+                  _manifest == null
+                      ? 'Check your internet connection. If the website has changed, you can enter its new address in Settings.'
+                      : 'Reconnect to the internet and resume. Your partial download is saved. If the website has changed, you can update its address in Settings.',
                   style: const TextStyle(color: Brand.muted),
                 ),
-                if (_manifest != null) ...[
-                  const SizedBox(height: 8),
-                  const Text(
-                    'Your partial download is saved on this computer. Reconnect to the internet and resume it.',
-                    style: TextStyle(color: Brand.muted),
-                  ),
-                ],
-                const SizedBox(height: 16),
-                OutlinedButton.icon(
-                  onPressed: _downloading
-                      ? null
-                      : (_manifest == null ? _check : _download),
-                  icon: Icon(
-                    _manifest == null ? Icons.refresh : Icons.download,
-                  ),
-                  label: Text(
-                    _manifest == null ? 'Check again' : 'Resume download',
-                  ),
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: const Text('More details'),
+                  children: [SelectableText(_error!)],
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: _manifest == null ? _check : _download,
+                      icon: Icon(
+                        _manifest == null ? Icons.refresh : Icons.download,
+                      ),
+                      label: Text(
+                        _manifest == null ? 'Check again' : 'Resume download',
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: () => context.go('/settings'),
+                      icon: const Icon(Icons.settings_outlined),
+                      label: const Text('Change website address'),
+                    ),
+                  ],
                 ),
               ] else if (_ready) ...[
                 const Icon(
@@ -295,7 +224,7 @@ class _ContentUpdateScreenState extends State<ContentUpdateScreen> {
                   label: const Text('Check again'),
                 ),
               ] else if (_downloading) ...[
-                Text('Downloading content', style: text.titleLarge),
+                Text('Downloading all content', style: text.titleLarge),
                 const SizedBox(height: 14),
                 LinearProgressIndicator(
                   value: _total > 0
@@ -322,49 +251,6 @@ class _ContentUpdateScreenState extends State<ContentUpdateScreen> {
                   icon: const Icon(Icons.download),
                   label: const Text('Download update'),
                 ),
-              ],
-              if (_downloading && _error != null) ...[
-                const SizedBox(height: 12),
-                Text(_error!, style: const TextStyle(color: Colors.red)),
-              ],
-              if (_projectRoot != null) ...[
-                const Divider(height: 32),
-                Text('Build a USB installer', style: text.titleMedium),
-                const SizedBox(height: 6),
-                const Text(
-                  'Downloads a verified content snapshot, builds the Windows '
-                  'app and creates a setup EXE. This developer computer needs '
-                  'Flutter and Inno Setup 6 installed.',
-                  style: TextStyle(color: Brand.muted),
-                ),
-                const SizedBox(height: 12),
-                FilledButton.icon(
-                  onPressed: _building || _downloading ? null : _buildInstaller,
-                  icon: _building
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.inventory_2_outlined),
-                  label: Text(
-                    _building ? 'Building installer…' : 'Build installer EXE',
-                  ),
-                ),
-                if (_buildDone) ...[
-                  const SizedBox(height: 8),
-                  const Text(
-                    'Installer created in the project’s dist folder.',
-                    style: TextStyle(color: Brand.muted),
-                  ),
-                ],
-                if (_buildLog.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  SelectableText(
-                    _buildLog,
-                    style: const TextStyle(fontSize: 12),
-                  ),
-                ],
               ],
             ],
           ),

@@ -1,14 +1,29 @@
 param(
-    [string] $ManifestUrl = "https://elearningzambia.com/api/offline/v1/manifest.json",
-    [string] $OutputDirectory = "dist"
+    [string] $WebsiteUrl = "https://elearningzambia.com",
+    [string] $OutputDirectory = "dist",
+    [string] $OutputFile = ""
 )
 
 $ErrorActionPreference = "Stop"
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$outputPath = if ([System.IO.Path]::IsPathRooted($OutputDirectory)) {
-    [System.IO.Path]::GetFullPath($OutputDirectory)
+$outputBaseFilename = "zedElearningOfflineSetup"
+if ([string]::IsNullOrWhiteSpace($OutputFile)) {
+    $outputPath = if ([System.IO.Path]::IsPathRooted($OutputDirectory)) {
+        [System.IO.Path]::GetFullPath($OutputDirectory)
+    } else {
+        [System.IO.Path]::GetFullPath((Join-Path $repoRoot $OutputDirectory))
+    }
 } else {
-    [System.IO.Path]::GetFullPath((Join-Path $repoRoot $OutputDirectory))
+    $outputFilePath = if ([System.IO.Path]::IsPathRooted($OutputFile)) {
+        [System.IO.Path]::GetFullPath($OutputFile)
+    } else {
+        [System.IO.Path]::GetFullPath((Join-Path $repoRoot $OutputFile))
+    }
+    if ([System.IO.Path]::GetExtension($outputFilePath) -ne '.exe') {
+        throw "Choose a filename ending in .exe: $outputFilePath"
+    }
+    $outputPath = [System.IO.Path]::GetDirectoryName($outputFilePath)
+    $outputBaseFilename = [System.IO.Path]::GetFileNameWithoutExtension($outputFilePath)
 }
 $stagePath = $null
 
@@ -147,8 +162,19 @@ try {
     $env:OFFLINE_APP_VERSION = $versionLine.Matches[0].Groups[1].Value
 
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    Write-Host "Reading the live content manifest..."
-    $manifest = Invoke-RestMethod -Uri $ManifestUrl -Method Get
+    $website = [Uri]::new($WebsiteUrl.TrimEnd('/'))
+    if ($website.Scheme -ne 'https' -or [string]::IsNullOrWhiteSpace($website.Host) -or
+        -not [string]::IsNullOrWhiteSpace($website.UserInfo) -or
+        -not [string]::IsNullOrWhiteSpace($website.Query) -or
+        -not [string]::IsNullOrWhiteSpace($website.Fragment) -or
+        ($website.AbsolutePath -ne '' -and $website.AbsolutePath -ne '/')) {
+        throw "Enter a secure website address only, such as https://elearningzambia.com."
+    }
+    $websiteRoot = $website.GetLeftPart([UriPartial]::Authority)
+    $baseUri = $websiteRoot + '/api/offline/v1/'
+    $manifestUrl = [Uri]::new([Uri] $baseUri, 'manifest.json')
+    Write-Host "Reading the live content manifest from $manifestUrl..."
+    $manifest = Invoke-RestMethod -Uri $manifestUrl -Method Get
     if ($manifest.format_version -ne 1 -or -not $manifest.version -or
         -not $manifest.database -or $null -eq $manifest.files) {
         throw "The live server returned an incomplete offline-content manifest."
@@ -169,9 +195,6 @@ try {
         New-Item -ItemType Directory -Force -Path $stagePath | Out-Null
     }
     [System.IO.File]::WriteAllText($stageVersion, [string] $manifest.version)
-    $baseUri = ([Uri] $ManifestUrl).GetLeftPart([UriPartial]::Path)
-    $baseUri = $baseUri.Substring(0, $baseUri.LastIndexOf('/') + 1)
-
     $databaseStage = Join-Path $stagePath "content.db"
     $dbUrl = Get-FileUrl $baseUri $manifest.database.path
     Receive-VerifiedFile $dbUrl $databaseStage $manifest.database.sha256 ([long] $manifest.database.size)
@@ -219,7 +242,7 @@ try {
     try {
         flutter pub get
         if ($LASTEXITCODE -ne 0) { throw "flutter pub get failed." }
-        flutter build windows --release "--dart-define=OFFLINE_CONTENT_BASE=$baseUri"
+        flutter build windows --release "--dart-define=OFFLINE_WEBSITE_URL=$websiteRoot"
         if ($LASTEXITCODE -ne 0) { throw "Flutter Windows release build failed." }
     } finally {
         Pop-Location
@@ -231,6 +254,7 @@ try {
     }
     New-Item -ItemType Directory -Force -Path $outputPath | Out-Null
     $env:OFFLINE_OUTPUT_DIR = $outputPath
+    $env:OFFLINE_OUTPUT_BASE_FILENAME = $outputBaseFilename
     $env:OFFLINE_RELEASE_DIR = $releaseDir
     $setupScript = Join-Path $PSScriptRoot "offline_installer.iss"
     & $compilerPath $setupScript

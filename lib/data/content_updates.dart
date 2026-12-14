@@ -11,40 +11,65 @@ import 'package:shared_preferences/shared_preferences.dart';
 class ContentServerSettings {
   ContentServerSettings._();
 
-  static const _preferenceKey = 'content_server_base_url';
-  static const defaultBaseUrl = String.fromEnvironment(
-    'OFFLINE_CONTENT_BASE',
-    defaultValue: 'https://elearningzambia.com/api/offline/v1/',
+  static const _preferenceKey = 'content_server_website_url';
+  static const _legacyPreferenceKey = 'content_server_base_url';
+  static const defaultWebsiteUrl = String.fromEnvironment(
+    'OFFLINE_WEBSITE_URL',
+    defaultValue: 'https://elearningzambia.com',
   );
 
   static Future<Uri> load() async {
     final prefs = await SharedPreferences.getInstance();
-    final value = prefs.getString(_preferenceKey) ?? defaultBaseUrl;
+    final saved = prefs.getString(_preferenceKey);
+    final legacy = prefs.getString(_legacyPreferenceKey);
     try {
-      return validate(value);
+      final value = validate(saved ?? legacy ?? defaultWebsiteUrl);
+      if (saved == null && legacy != null) {
+        await prefs.setString(_preferenceKey, value.toString());
+        await prefs.remove(_legacyPreferenceKey);
+      }
+      return value;
     } on FormatException {
-      return validate(defaultBaseUrl);
+      final fallback = validate(defaultWebsiteUrl);
+      await prefs.setString(_preferenceKey, fallback.toString());
+      await prefs.remove(_legacyPreferenceKey);
+      return fallback;
     }
   }
 
   static Uri validate(String value) {
-    final uri = Uri.tryParse(value.trim());
+    var text = value.trim();
+    if (!text.contains('://')) text = 'https://$text';
+    var uri = Uri.tryParse(text);
+    if (uri != null &&
+        (uri.path == '/api/offline/v1' || uri.path == '/api/offline/v1/')) {
+      // Migrate addresses saved by earlier builds, which showed the API path.
+      uri = uri.replace(path: '');
+    }
     if (uri == null ||
         uri.scheme != 'https' ||
         uri.host.isEmpty ||
         uri.userInfo.isNotEmpty ||
         uri.hasQuery ||
-        uri.hasFragment) {
+        uri.hasFragment ||
+        (uri.path.isNotEmpty && uri.path != '/')) {
       throw const FormatException(
-        'Enter a secure HTTPS base URL without a username, password, query, or fragment.',
+        'Enter the website address only, such as https://elearningzambia.com.',
       );
     }
-    return uri.path.endsWith('/') ? uri : uri.replace(path: '${uri.path}/');
+    return uri.replace(path: '');
   }
+
+  static Uri apiBase(Uri website) => website.replace(path: '/api/offline/v1/');
+
+  static String websiteUrl(Uri website) =>
+      website.toString().replaceFirst(RegExp(r'/$'), '');
 
   static Future<void> save(Uri value) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_preferenceKey, value.toString());
+    final website = validate(value.toString());
+    await prefs.setString(_preferenceKey, websiteUrl(website));
+    await prefs.remove(_legacyPreferenceKey);
   }
 }
 
@@ -194,23 +219,22 @@ String _validateHash(String value) {
 /// Downloads and verifies a release into a staging folder. A small startup
 /// step installs it on the next launch, when the current SQLite file is closed.
 class ContentUpdateService {
-  ContentUpdateService({Uri? baseUri})
-    : baseUri = _withTrailingSlash(
-        baseUri ?? Uri.parse(ContentServerSettings.defaultBaseUrl),
+  ContentUpdateService({Uri? websiteUri})
+    : websiteUri = ContentServerSettings.validate(
+        (websiteUri ?? Uri.parse(ContentServerSettings.defaultWebsiteUrl))
+            .toString(),
       );
 
-  final Uri baseUri;
+  final Uri websiteUri;
+  Uri get apiBaseUri => ContentServerSettings.apiBase(websiteUri);
   HttpClient? _client;
 
   HttpClient get _http =>
       _client ??= (HttpClient()
         ..connectionTimeout = const Duration(seconds: 20));
 
-  static Uri _withTrailingSlash(Uri uri) =>
-      uri.path.endsWith('/') ? uri : uri.replace(path: '${uri.path}/');
-
   Future<ContentManifest> check() async {
-    final response = await _get(baseUri.resolve('manifest.json'));
+    final response = await _get(apiBaseUri.resolve('manifest.json'));
     final decoded = jsonDecode(await utf8.decodeStream(response));
     if (decoded is! Map<String, dynamic>) {
       throw const FormatException('The update manifest is not an object.');
@@ -364,10 +388,10 @@ class ContentUpdateService {
   }
 
   Uri _resolve(String path) {
-    final uri = baseUri.resolve(path);
+    final uri = apiBaseUri.resolve(path);
     if (uri.scheme != 'https' ||
-        uri.host != baseUri.host ||
-        uri.port != baseUri.port) {
+        uri.host != apiBaseUri.host ||
+        uri.port != apiBaseUri.port) {
       throw const FormatException('The update file URL is outside its server.');
     }
     return uri;
