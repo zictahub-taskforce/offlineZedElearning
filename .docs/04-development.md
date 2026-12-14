@@ -1,104 +1,156 @@
-# 4. Development
+# Windows setup, run and installer guide
 
-## Set up a Windows machine
+This guide covers two jobs:
 
-1. **Flutter**, stable channel. Last tested on 3.44.2 (Dart 3.12).
-2. **Visual Studio 2022 Build Tools** with the *Desktop development with C++*
-   workload:
-   ```
-   winget install --id Microsoft.VisualStudio.2022.BuildTools --exact --override "--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
-   ```
-3. **Developer Mode** on: *Settings → System → For developers*. Flutter
-   needs it to build Windows plugins. Without it the build fails with a
-   symlink error.
-4. **Python 3** with `pip install beautifulsoup4`, for the content tools.
-5. Check with `flutter doctor`. *Windows Version* and *Visual Studio* must be
-   ticked.
+1. Run the app while developing it.
+2. Build one installable EXE with the latest lessons and media from the live website.
 
-## Get running
+## 1. Install the developer tools
 
+On a Windows 10 or 11, 64-bit computer, install:
+
+- **Git**
+- **Flutter stable** (the project requires Dart 3.9 or later; Flutter 3.44.2 was last recorded as tested)
+- **Visual Studio 2022 Build Tools** with the **Desktop development with C++** workload and Windows SDK
+- **Python 3** for the optional database, media and virtual lab preparation tools
+- **Inno Setup 6** to create the installable setup EXE
+
+After installing Flutter, add its `bin` folder to PATH and open a new terminal.
+Check the Windows compiler setup with:
+
+```powershell
+flutter doctor -v
 ```
-git clone https://github.com/zictahub-taskforce/offlineZedElearning
+
+The Windows and Visual Studio checks should pass. Enable **Windows Developer Mode** if Flutter reports that it cannot create symlinks.
+
+## 2. Clone the project
+
+In PowerShell:
+
+```powershell
+git clone https://github.com/zictahub-taskforce/offlineZedElearning.git
 cd offlineZedElearning
 git switch azwel-branch
 flutter pub get
-python tool/build_offline_db.py path/to/elearning.sql   # see 03-content-pipeline.md
-python tool/download_media.py                           # optional: pictures offline
-python tool/build_labs.py path/to/elearning-v2-front-end # optional: labs offline
+```
+
+If the team has agreed to use a different branch, switch to that branch instead of `azwel-branch`.
+
+## 3. Run the app locally
+
+From the project folder, run:
+
+```powershell
 flutter run -d windows
 ```
 
-Without the content database the app can't open its lessons. It shows an
-error screen saying so.
+This command builds the current source in Debug mode and opens it. Use it after pulling code or changing Dart files. Do not start the old `build\windows\x64\runner\Debug\zedelearning_offline.exe` directly when you need to see new code; that EXE only changes after a new build.
 
-## Tests
+The app needs a generated lesson database. Generated content files are deliberately excluded from Git, so a clean clone may not be able to open lessons until the database is prepared. To create a local development copy from an authorized phpMyAdmin SQL export:
 
-```
-flutter analyze        # should print "No issues found!"
-flutter test           # 19 tests, about 20 seconds; needs the content database
-```
-
-Optional switches for `test/app_test.dart`:
-
-| Variable | Effect |
-|---|---|
-| `ZED_SHOTS=<folder>` | Saves a PNG of each screen the tests visit. Use it to review design changes |
-| `ZED_LESSON_STEP=1` | Opens every step of every lesson instead of every 60th lesson. Takes about 7 minutes. Run it after changing `ContentHtml` or `clean_html.py` |
-
-```
-# PowerShell
-$env:ZED_LESSON_STEP=1; flutter test test/app_test.dart --plain-name "lessons from across"
+```powershell
+python -m pip install beautifulsoup4
+python tool/build_offline_db.py "C:\path\to\elearning.sql"
 ```
 
-`flutter analyze` only checks this project's code. A package that no longer
-compiles with the current Flutter shows up only in `flutter test` or
-`flutter build`, so run one of those after changing dependencies.
+Optional local media and lab preparation:
 
-## Release build
-
-```
-flutter build windows --release
+```powershell
+python tool/download_media.py                 # pictures
+python tool/download_media.py --videos        # pictures and videos; several GB
+python tool/build_labs.py "C:\path\to\elearning-v2-front-end"
 ```
 
-Ship the whole `build\windows\x64\runner\Release\` folder. The app and
-pictures take about 370 MB; the current virtual-labs bundle adds about 240 MB,
-and videos add several GB. It holds:
+Keep database exports private and out of Git. The database builder exports published curriculum content only; it does not copy learner accounts, assessment attempts or progress. See [03-content-pipeline.md](03-content-pipeline.md) for the source and generated file details.
 
-- `zedelearning_offline.exe` and the plugin DLLs, including `sqlite3.dll`
-  and `video_player_win_plugin.dll`;
-- `data\flutter_assets\`: the content database, fonts and images;
-- `media\`: a copy of `offline_media/`.
-- `labs\`: a copy of `offline_labs/`, when the labs were built.
+### Git Bash commands
 
-Copy it to the school PC (for example into `C:\Program Files\zedElearning
-Offline\`) and make a shortcut to the exe. There is no installer yet; see
-[06-status-and-next-steps.md](06-status-and-next-steps.md).
+The Flutter commands are the same in Git Bash:
 
-To update a PC, replace the folder. Learner data in `%APPDATA%` stays.
+```bash
+cd /c/path/to/offlineZedElearning
+flutter pub get
+flutter run -d windows
+```
 
-## Version and names
+If Git Bash cannot find `flutter`, add `C:\flutter\flutter\bin` to Windows PATH, open a new Git Bash window, and retry. In Git Bash, use `/c/...` paths or forward slashes; a Windows path beginning `C:\...` is not a runnable shell command there.
 
-| | Where | Value |
-|---|---|---|
-| Version | `pubspec.yaml` `version:` | `2.0.0+2` |
-| Window title | `lib/main.dart`, `windows/runner/main.cpp` | zedElearning Offline |
-| Exe name | `windows/CMakeLists.txt` `BINARY_NAME` | `zedelearning_offline` |
-| Company and product | `windows/runner/Runner.rc` | ZICTA / zedElearning Offline |
-| Dart package name | `pubspec.yaml` `name:` | `school_platform_windows` (left from 2024; tests import it) |
+## 4. Build an installer with the latest live content
 
-**Changing the company or product name in `Runner.rc` moves the learner-data
-folder** (`%APPDATA%\<Company>\<Product>`). Every learner would lose their
-progress unless you move their data too.
+This is the release workflow for creating a setup EXE to copy to other computers. The build computer needs an internet connection, Flutter, the Windows C++ build tools and Inno Setup 6. The live website must have the offline content API deployed and reachable. By default the app reads from `https://elearningzambia.com`; the builder adds `/api/offline/v1/` in the background. Virtual labs are included when the live content manifest publishes the lab bundle. Ask the web platform team to publish it if the installer must contain all current labs.
+
+### Option A: Build from the running app
+
+1. Run `flutter run -d windows` from this project folder.
+2. Open **Settings** and confirm the **Website address** is the website root, for example `https://elearningzambia.com`.
+3. Choose **Build installer EXE** and select where to save the setup file.
+4. Keep the computer online and wait for the build to finish. The builder fetches the published lesson database, media and labs listed by the live manifest, verifies downloaded files, builds the Windows Release app, then creates the installer.
+
+The button is available when the running app can find this developer checkout. It is intended for the developer computer; an installed copy does not include the build scripts.
+
+### Option B: Build from PowerShell
+
+From the project folder, choose the installer file and output folder:
+
+```powershell
+./tool/build_offline_package.ps1 `
+  -WebsiteUrl "https://elearningzambia.com" `
+  -OutputFile "D:\Offline Releases\zedElearningOfflineSetup.exe"
+```
+
+PowerShell creates the destination directory if needed. The website address must be the secure root URL only: do not append `/api/offline/v1/`.
+
+The script downloads the live manifest and all of its published content, validates file sizes and SHA-256 checksums, prepares the local content bundle, builds the Release app, and runs Inno Setup to create the selected installer EXE. The app version in the installer comes from `version:` in `pubspec.yaml`.
+
+### Network interruptions and disk space
+
+If the connection drops, run the same build again with the same website address. Partial downloads are kept in the Windows temporary folder and resume when the server supports byte-range requests. Completed files are checked against the live manifest before use. If the manifest changes, the next build uses the new content snapshot.
+
+Videos can make the installer several gigabytes. Leave enough free disk space for the temporary download, the Release build and the final installer. Do not delete the `zed-offline-*` staging folder while a build is paused if you want it to resume.
+
+### API or website errors
+
+The builder reads:
+
+```text
+https://elearningzambia.com/api/offline/v1/manifest.json
+```
+
+If it cannot read the manifest or download a file, check that the computer is online and the website address is correct. If those are correct, ask the web platform team to check that the offline content API is deployed and that its manifest and content files are publicly reachable. Correct a changed website root in **Settings > Website address**, then retry.
+
+## 5. Install and update on another computer
+
+Copy `zedElearningOfflineSetup.exe` to a flash drive or shared folder. On the target 64-bit Windows computer, run it and follow the setup prompts. The installer may request administrator permission so it can install under Program Files. After installation, lessons, included media and labs are available without internet.
+
+Each learner's progress and assessment results are stored separately in:
+
+```text
+%APPDATA%\ZICTA\zedElearning Offline
+```
+
+To update lessons on an installed computer, connect to the internet and use **Settings > Update lessons**. To create a new offline installer for other computers, repeat the installer build above. Reinstalling the app does not replace the separate learner data folder.
 
 ## Troubleshooting
 
-| Symptom | Cause and fix |
+| Message or symptom | What to do |
 |---|---|
-| `Building with plugins requires symlink support` | Turn on Developer Mode |
-| `Unable to find suitable Visual Studio toolchain` | Install the Build Tools with the C++ workload |
-| App starts, then fails: `Failed to load dynamic library 'sqlite3.dll'` | The native-assets block in `windows/CMakeLists.txt` is missing. It copies `build/native_assets/windows/` next to the exe |
-| CMake error `No target "school_platform_windows"` | Stale build cache after a rename. Delete `build\windows` |
-| `Method not found: 'matches'` in `flutter_html` | The `html` package was upgraded. Keep `html: ">=0.15.4 <0.15.7"` until `flutter_html` is fixed upstream |
-| Lessons show blocks instead of letters in tests | Normal in `flutter test` for fonts that aren't bundled. The real app uses system fonts as fallback |
-| A rebuilt database won't replace the old one (`Access is denied`) | Something still has it open: the running app or `download_media.py`. Close it and rerun |
-| Pictures broken in the app but fine on the website | The link wasn't rewritten. Check `clean_html.STORED_FILE` covers the path, then rebuild the database |
+| `flutter` is not recognized | Add Flutter's `bin` directory to PATH and reopen the terminal. |
+| `Building with plugins requires symlink support` | Enable Windows Developer Mode, then run the command again. |
+| `Unable to find suitable Visual Studio toolchain` | Install Visual Studio 2022 Build Tools with the Desktop development with C++ workload and Windows SDK. |
+| The app cannot open lessons after cloning | Generate the local SQLite database from an authorized SQL export as shown above. |
+| `Inno Setup 6 is required` | Install Inno Setup 6 on the build computer and rerun the installer build. |
+| The manifest or downloads cannot be reached | Check the website root and ask the web team to verify the live offline content API. |
+| The build says a file is incomplete after a network cut | Keep the staging files and rerun the same build command to resume. |
+| `Access is denied` while rebuilding | Close the running app if it is locking the Release files, then rebuild. |
+
+## Useful commands
+
+```powershell
+flutter pub get                 # restore Dart/Flutter packages
+flutter run -d windows          # compile and launch a Debug app
+flutter analyze                 # static analysis
+flutter build windows --release # portable Release folder, not the setup EXE
+```
+
+For the shareable setup EXE with current live lessons, use **Build installer EXE** in Settings or `tool/build_offline_package.ps1` above. A plain `flutter build windows --release` does not download new live content or create an installer; it packages whatever generated content is already in this checkout.

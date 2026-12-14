@@ -7,6 +7,9 @@ each has their own progress and results.
 **New to this codebase?** Start with the handover guides in [.docs/](.docs/README.md).
 They cover the whole picture for developers and AI agents.
 
+**Need to run the Windows app or build an installer for the team?** Follow the
+[Windows setup, run and installer guide](.docs/04-development.md).
+
 It is the offline companion to two other projects:
 
 - **elearning-v2-front-end** (Laravel): where content is written. The source of everything here.
@@ -47,6 +50,12 @@ content. Its website address is configurable under **Settings > Website address*
 and defaults to `https://elearningzambia.com`.
 
 ## Release
+
+`flutter build windows --release` creates a portable Release folder from the
+content already present in the checkout. For a shareable setup EXE that first
+downloads and bundles the latest live lessons, media and labs, use **Settings >
+Build installer EXE** or follow the installer steps in the
+[Windows setup, run and installer guide](.docs/04-development.md).
 
 ```
 flutter build windows --release

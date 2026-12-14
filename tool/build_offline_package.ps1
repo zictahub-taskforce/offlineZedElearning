@@ -217,6 +217,7 @@ try {
     # content and are gitignored; learner data is stored elsewhere.
     $assetDb = Join-Path $repoRoot "assets\sqlite_db_files\sqlLiteElearning.db"
     Assert-UnderRoot $assetDb $repoRoot
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $assetDb) | Out-Null
     Move-Item -LiteralPath $databaseStage -Destination $assetDb -Force
     foreach ($area in @('media', 'labs')) {
         $destination = Join-Path $repoRoot ("offline_" + $area)
