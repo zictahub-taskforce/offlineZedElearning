@@ -112,8 +112,9 @@ void main() {
     await tester.enterText(find.byType(TextField), 'Chanda Mwila');
     await tester.tap(find.widgetWithText(FilledButton, 'Start learning'));
     await settle(tester);
-    expect(find.text('Hello, Chanda'), findsOneWidget);
-    await shot(tester, '2_home');
+    expect(find.textContaining(', Chanda'), findsOneWidget);
+    expect(find.text('PICK YOUR GRADE'), findsOneWidget);
+    await shot(tester, '2_landing');
 
     await tester.tap(
       find

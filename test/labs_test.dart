@@ -13,7 +13,10 @@ Iterable<String> localReferences(String html) sync* {
   );
   for (final m in ref.allMatches(html)) {
     final url = m[1]!;
-    if (url.contains('//') || url.contains('{') || url.contains(r'$')) {
+    if (url.startsWith('data:') ||
+        url.contains('//') ||
+        url.contains('{') ||
+        url.contains(r'$')) {
       continue; // remote, or built by the page's script
     }
     yield url;

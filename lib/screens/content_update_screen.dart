@@ -25,7 +25,11 @@ class _ContentUpdateScreenState extends State<ContentUpdateScreen> {
   bool _checking = true;
   bool _downloading = false;
   bool _ready = false;
+  bool _paused = false;
   String? _error;
+
+  /// Shown while waiting to retry after the connection dropped.
+  String? _retrying;
   int _received = 0;
   int _total = 0;
 
@@ -85,7 +89,9 @@ class _ContentUpdateScreenState extends State<ContentUpdateScreen> {
     if (service == null || manifest == null) return;
     setState(() {
       _downloading = true;
+      _paused = false;
       _error = null;
+      _retrying = null;
       _received = 0;
       _total = manifest.totalBytes + manifest.databaseSize;
     });
@@ -98,13 +104,30 @@ class _ContentUpdateScreenState extends State<ContentUpdateScreen> {
           setState(() {
             _received = received;
             _total = total;
+            _retrying = null;
           });
+        },
+        onRetry: (error, wait) {
+          if (!mounted) return;
+          final reason = error.toString().split(', uri =').first;
+          setState(
+            () => _retrying =
+                '$reason. Trying again in ${wait.inSeconds} seconds. '
+                'Completed files and saved partial data are kept.',
+          );
         },
       );
       if (!mounted) return;
       setState(() {
         _downloading = false;
         _ready = true;
+      });
+    } on DownloadPaused {
+      if (!mounted) return;
+      setState(() {
+        _downloading = false;
+        _paused = true;
+        _retrying = null;
       });
     } on Object catch (error) {
       if (!mounted) return;
@@ -114,6 +137,8 @@ class _ContentUpdateScreenState extends State<ContentUpdateScreen> {
       });
     }
   }
+
+  void _pause() => _service?.pause();
 
   Future<void> _closeToApply() async {
     // Startup installs the staged database before SQLite opens it.
@@ -131,8 +156,9 @@ class _ContentUpdateScreenState extends State<ContentUpdateScreen> {
         const SizedBox(height: 6),
         const Text(
           'Download the latest lessons, pictures, videos and virtual labs. '
-          'If the connection drops, reconnect and resume; downloaded portions '
-          'are kept. Learner progress and results stay on this computer.',
+          'If the connection drops it keeps trying, and you can pause and '
+          'continue at any time; nothing downloaded is lost. Learner progress '
+          'and results stay on this computer.',
           style: TextStyle(color: Brand.muted),
         ),
         const SizedBox(height: 24),
@@ -223,6 +249,26 @@ class _ContentUpdateScreenState extends State<ContentUpdateScreen> {
                   icon: const Icon(Icons.refresh),
                   label: const Text('Check again'),
                 ),
+              ] else if (_paused) ...[
+                Text('Download paused', style: text.titleLarge),
+                const SizedBox(height: 14),
+                LinearProgressIndicator(
+                  value: _total > 0
+                      ? (_received / _total).clamp(0.0, 1.0)
+                      : null,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '${_formatBytes(_received)} of ${_formatBytes(_total)}. '
+                  'Everything downloaded so far is kept, even if you close the app.',
+                  style: const TextStyle(color: Brand.muted),
+                ),
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  onPressed: _download,
+                  icon: const Icon(Icons.play_arrow),
+                  label: const Text('Continue download'),
+                ),
               ] else if (_downloading) ...[
                 Text('Downloading all content', style: text.titleLarge),
                 const SizedBox(height: 14),
@@ -235,6 +281,16 @@ class _ContentUpdateScreenState extends State<ContentUpdateScreen> {
                 Text(
                   '${_formatBytes(_received)} of ${_formatBytes(_total)}',
                   style: const TextStyle(color: Brand.muted),
+                ),
+                if (_retrying != null) ...[
+                  const SizedBox(height: 8),
+                  Text(_retrying!, style: const TextStyle(color: Brand.amber)),
+                ],
+                const SizedBox(height: 16),
+                OutlinedButton.icon(
+                  onPressed: _pause,
+                  icon: const Icon(Icons.pause),
+                  label: const Text('Pause'),
                 ),
               ] else ...[
                 Text('New content is available', style: text.titleLarge),

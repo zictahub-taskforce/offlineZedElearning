@@ -2,8 +2,9 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'models.dart';
 
-/// Read-only access to the curriculum built by `tool/build_offline_db.py`,
-/// which has already removed anything unpublished or deleted.
+/// Read-only access to the current online-published curriculum snapshot.
+/// Content updates replace this database, so lessons unpublished online no
+/// longer appear in offline subject, topic, search, or assessment queries.
 class ContentRepository {
   ContentRepository(this._db);
 

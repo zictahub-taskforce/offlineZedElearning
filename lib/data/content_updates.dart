@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -82,6 +83,7 @@ class ContentManifest {
     required this.databaseSha256,
     required this.databaseSize,
     required this.files,
+    this.databaseGzip,
   });
 
   factory ContentManifest.fromJson(Map<String, dynamic> json) {
@@ -121,6 +123,14 @@ class ContentManifest {
       databaseSha256: _validateHash(dbHash),
       databaseSize: dbSize,
       files: files,
+      databaseGzip: json['database_gzip'] is Map
+          ? ContentFile.fromJson({
+              ...(json['database_gzip'] as Map).cast<String, dynamic>(),
+              // Not a media file, but the same safety checks apply.
+              'url': (json['database_gzip'] as Map)['path'],
+              'path': 'media/content.db.gz',
+            })
+          : null,
     );
   }
 
@@ -130,6 +140,10 @@ class ContentManifest {
   final int databaseSize;
   final List<ContentFile> files;
 
+  /// The same database compressed, when the server offers it. Its `url` is
+  /// the download path; its `path` is unused.
+  final ContentFile? databaseGzip;
+
   Map<String, dynamic> toJson() => {
     'format_version': 1,
     'version': version,
@@ -138,6 +152,12 @@ class ContentManifest {
       'sha256': databaseSha256,
       'size': databaseSize,
     },
+    if (databaseGzip case final gzip?)
+      'database_gzip': {
+        'path': gzip.url,
+        'sha256': gzip.sha256,
+        'size': gzip.size,
+      },
     'files': [for (final file in files) file.toJson()],
   };
 
@@ -216,6 +236,25 @@ String _validateHash(String value) {
   return value.toLowerCase();
 }
 
+/// Thrown by [ContentUpdateService.download] after [ContentUpdateService.pause].
+/// Everything downloaded so far is kept for the next attempt.
+class DownloadPaused implements Exception {
+  const DownloadPaused();
+
+  @override
+  String toString() => 'The download is paused.';
+}
+
+/// The server's file size does not match the published content manifest.
+class ContentIntegrityException implements Exception {
+  const ContentIntegrityException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 /// Downloads and verifies a release into a staging folder. A small startup
 /// step installs it on the next launch, when the current SQLite file is closed.
 class ContentUpdateService {
@@ -228,9 +267,24 @@ class ContentUpdateService {
   final Uri websiteUri;
   Uri get apiBaseUri => ContentServerSettings.apiBase(websiteUri);
   HttpClient? _client;
+  bool _paused = false;
+
+  /// How long to wait before retrying after the connection drops.
+  static Duration Function(int failures) retryDelay = (failures) =>
+      Duration(seconds: (5 * failures).clamp(5, 60));
+
+  /// Replaced in tests, to trust a local test server.
+  static HttpClient Function() createClient = HttpClient.new;
+
+  /// Stops the download soon, keeping everything received so far.
+  void pause() {
+    _paused = true;
+    _client?.close(force: true);
+    _client = null;
+  }
 
   HttpClient get _http =>
-      _client ??= (HttpClient()
+      _client ??= (createClient()
         ..connectionTimeout = const Duration(seconds: 20));
 
   Future<ContentManifest> check() async {
@@ -261,24 +315,28 @@ class ContentUpdateService {
     }
   }
 
-  /// Downloads all changed files. [onProgress] reports bytes written and the
-  /// total bytes still needing download.
+  /// Downloads all changed files. [onProgress] reports bytes received and the
+  /// total to download. If the connection drops it waits and tries again, as
+  /// often as it takes; [onRetry] says when. Throws [DownloadPaused] after
+  /// [pause]. Every completed file is kept, so calling this again resumes.
   Future<void> download(
     ContentManifest manifest, {
     required void Function(int received, int total) onProgress,
+    void Function(Object error, Duration wait)? onRetry,
   }) async {
+    _paused = false;
     final support = await getApplicationSupportDirectory();
     final root = Directory(p.join(support.path, 'pending-content-update'));
     final stagingManifest = File(p.join(root.path, 'download-manifest.json'));
     final manifestJson = jsonEncode(manifest.toJson());
-    if (root.existsSync() &&
-        (!stagingManifest.existsSync() ||
-            await stagingManifest.readAsString() != manifestJson)) {
-      // Never mix partial files from two different content releases.
-      await root.delete(recursive: true);
-    }
     await root.create(recursive: true);
-    if (!stagingManifest.existsSync()) {
+    if (!stagingManifest.existsSync() ||
+        await stagingManifest.readAsString() != manifestJson) {
+      // A newer release than the one being downloaded. Files are checked
+      // against the new fingerprints, so those already downloaded and still
+      // current are kept; it can no longer be installed as it stands.
+      final ready = File(p.join(root.path, 'update.ready'));
+      if (ready.existsSync()) await ready.delete();
       await stagingManifest.writeAsString(manifestJson, flush: true);
     }
 
@@ -304,15 +362,32 @@ class ContentUpdateService {
       }
     }
     final installedDatabase = File(p.join(support.path, 'content.db'));
+    final stagedDatabase = File(p.join(root.path, 'content.db'));
     final dbChanged =
         installed?.databaseSha256 != manifest.databaseSha256 ||
         !installedDatabase.existsSync() ||
         await installedDatabase.length() != manifest.databaseSize;
+    final gzip = manifest.databaseGzip;
+    final dbDone =
+        !dbChanged ||
+        await _isVerified(
+          stagedDatabase,
+          manifest.databaseSha256,
+          manifest.databaseSize,
+        );
+
     final tasks = <(Uri, File, String, int)>[
-      if (dbChanged)
+      if (!dbDone && gzip != null)
+        (
+          _resolve(gzip.url),
+          File(p.join(root.path, 'content.db.gz')),
+          gzip.sha256,
+          gzip.size,
+        )
+      else if (!dbDone)
         (
           _resolve(manifest.databasePath),
-          File(p.join(root.path, 'content.db')),
+          stagedDatabase,
           manifest.databaseSha256,
           manifest.databaseSize,
         ),
@@ -330,42 +405,112 @@ class ContentUpdateService {
 
     try {
       for (final (uri, target, hash, size) in tasks) {
-        await _downloadFile(
-          uri,
-          target,
-          hash,
-          size,
-          (count, _) => onProgress(completed + count, total),
-        );
-        if (target.path == p.join(root.path, 'content.db')) {
-          final header = await target.open(mode: FileMode.read).then((
-            file,
-          ) async {
-            try {
-              return await file.read(16);
-            } finally {
-              await file.close();
-            }
-          });
-          if (ascii.decode(header, allowInvalid: true) !=
-              'SQLite format 3\u0000') {
+        var failures = 0;
+        while (true) {
+          if (_paused) throw const DownloadPaused();
+          try {
+            await _downloadFile(
+              uri,
+              target,
+              hash,
+              size,
+              (count, _) => onProgress(completed + count, total),
+            );
+            break;
+          } on Object catch (error) {
+            if (_paused) throw const DownloadPaused();
+            if (!_isNetworkProblem(error)) rethrow;
+            failures++;
+            final wait = retryDelay(failures);
+            onRetry?.call(error, wait);
+            await Future<void>.delayed(wait);
+          }
+        }
+        if (target.path.endsWith('.gz')) {
+          await _gunzip(target, stagedDatabase);
+          if (!await _isVerified(
+            stagedDatabase,
+            manifest.databaseSha256,
+            manifest.databaseSize,
+          )) {
+            await target.delete();
+            await stagedDatabase.delete();
             throw const FormatException(
-              'The downloaded lesson database is invalid.',
+              'The downloaded lesson database failed verification.',
             );
           }
+          await target.delete();
         }
         completed += size;
         onProgress(completed, total);
       }
+      if (dbChanged) await _checkSqliteHeader(stagedDatabase);
+      await _removeStrays(root, manifest);
       await File(
         p.join(root.path, 'content-manifest.json'),
       ).writeAsString(jsonEncode(manifest.toJson()), flush: true);
       await File(p.join(root.path, 'update.ready')).writeAsString('ready');
-    } on Object {
-      // Keep the release marker and .part files. A retry can resume them.
-      rethrow;
     } finally {
       close();
+    }
+  }
+
+  /// Dropped connections and server hiccups are worth retrying; a file that
+  /// fails its fingerprint check twice is not.
+  static bool _isNetworkProblem(Object error) {
+    if (error is SocketException ||
+        error is TimeoutException ||
+        error is HandshakeException) {
+      return true;
+    }
+    if (error is HttpException) {
+      final status = RegExp(
+        r'Server returned HTTP (\d{3})',
+      ).firstMatch(error.message);
+      if (status != null) {
+        final code = int.parse(status[1]!);
+        return code == 408 || code == 429 || code >= 500;
+      }
+      return true;
+    }
+    return error is FormatException && error.message.contains('incomplete');
+  }
+
+  Future<void> _gunzip(File source, File target) async {
+    final temporary = File('${target.path}.unpacking');
+    await source.openRead().transform(gzip.decoder).pipe(temporary.openWrite());
+    if (target.existsSync()) await target.delete();
+    await temporary.rename(target.path);
+  }
+
+  Future<void> _checkSqliteHeader(File database) async {
+    final file = await database.open();
+    try {
+      final header = await file.read(16);
+      if (ascii.decode(header, allowInvalid: true) != 'SQLite format 3\u0000') {
+        throw const FormatException(
+          'The downloaded lesson database is invalid.',
+        );
+      }
+    } finally {
+      await file.close();
+    }
+  }
+
+  /// Files left from an earlier release that the current one doesn't have.
+  Future<void> _removeStrays(Directory root, ContentManifest manifest) async {
+    final wanted = {
+      for (final file in manifest.files)
+        p.normalize(p.joinAll([root.path, ...p.posix.split(file.path)])),
+    };
+    for (final area in ['media', 'labs']) {
+      final dir = Directory(p.join(root.path, area));
+      if (!dir.existsSync()) continue;
+      await for (final entity in dir.list(recursive: true)) {
+        if (entity is File && !wanted.contains(p.normalize(entity.path))) {
+          await entity.delete();
+        }
+      }
     }
   }
 
@@ -374,17 +519,20 @@ class ContentUpdateService {
     ContentFile next,
     String supportPath,
   ) async {
-    if (installed == null) return false;
-    for (final old in installed.files) {
-      if (old.path != next.path ||
-          old.sha256 != next.sha256 ||
-          old.size != next.size) {
-        continue;
-      }
-      final local = File(p.joinAll([supportPath, ...p.posix.split(next.path)]));
-      return local.existsSync() && await local.length() == next.size;
-    }
-    return false;
+    final local = File(p.joinAll([supportPath, ...p.posix.split(next.path)]));
+    if (!local.existsSync() || await local.length() != next.size) return false;
+
+    final wasInstalled = installed?.files.any(
+      (old) =>
+          old.path == next.path &&
+          old.sha256 == next.sha256 &&
+          old.size == next.size,
+    );
+    if (wasInstalled == true) return true;
+
+    // A previous online release may have unpublished this file. Keep its
+    // cached bytes and reuse them if a later release publishes the same file.
+    return _isVerified(local, next.sha256, next.size);
   }
 
   Uri _resolve(String path) {
@@ -417,7 +565,9 @@ class ContentUpdateService {
     }
     final response = await request.close();
     if (response.statusCode != HttpStatus.ok &&
-        response.statusCode != HttpStatus.partialContent) {
+        response.statusCode != HttpStatus.partialContent &&
+        !(offset > 0 &&
+            response.statusCode == HttpStatus.requestedRangeNotSatisfiable)) {
       final status = response.statusCode;
       await response.drain<void>();
       throw HttpException('Server returned HTTP $status', uri: uri);
@@ -442,7 +592,9 @@ class ContentUpdateService {
     void Function(int received, int total) onProgress,
   ) async {
     await target.parent.create(recursive: true);
-    final temporary = File('${target.path}.part');
+    final temporary = File(
+      '${target.path}.${expectedHash.substring(0, 16)}.part',
+    );
     if (await _isVerified(target, expectedHash, expectedSize ?? -1)) {
       onProgress(expectedSize ?? 0, expectedSize ?? 0);
       return;
@@ -460,6 +612,39 @@ class ContentUpdateService {
     }
 
     var response = await _downloadResponse(uri, offset);
+    if (offset > 0 &&
+        response.statusCode == HttpStatus.requestedRangeNotSatisfiable) {
+      final actualSize = _rangeTotalSize(
+        response.headers.value(HttpHeaders.contentRangeHeader),
+      );
+      if (actualSize != null && actualSize != expectedSize) {
+        await response.drain<void>();
+        throw ContentIntegrityException(
+          'The server file is $actualSize bytes, but its manifest expects '
+          '$expectedSize bytes. Offline content needs to be republished by '
+          'the administrator.',
+        );
+      }
+      // The server's current file is shorter or has changed since this partial
+      // was saved. Discard just this partial and make one fresh request.
+      await response.drain<void>();
+      if (temporary.existsSync()) await temporary.delete();
+      offset = 0;
+      response = await _downloadResponse(uri, 0);
+    }
+    if (offset > 0 && response.statusCode == HttpStatus.partialContent) {
+      final actualSize = _rangeTotalSize(
+        response.headers.value(HttpHeaders.contentRangeHeader),
+      );
+      if (actualSize != null && actualSize != expectedSize) {
+        await response.drain<void>();
+        throw ContentIntegrityException(
+          'The server file is $actualSize bytes, but its manifest expects '
+          '$expectedSize bytes. Offline content needs to be republished by '
+          'the administrator.',
+        );
+      }
+    }
     // Some servers ignore Range. In that case safely restart this file only.
     if (offset > 0 && response.statusCode == HttpStatus.ok) {
       // This is already a complete response from byte zero; consume it rather
@@ -487,8 +672,11 @@ class ContentUpdateService {
       await output.flush();
       await output.close();
       if (expectedSize != null && received != expectedSize) {
-        throw const FormatException(
-          'A downloaded content file is incomplete. Retry to resume it.',
+        if (temporary.existsSync()) await temporary.delete();
+        throw ContentIntegrityException(
+          'The server sent $received bytes, but its manifest expects '
+          '$expectedSize bytes. Offline content needs to be republished by '
+          'the administrator.',
         );
       }
       if (!await _isVerified(
@@ -514,6 +702,14 @@ class ContentUpdateService {
     if (!file.existsSync() || await file.length() != size) return false;
     final digest = await sha256.bind(file.openRead()).first;
     return digest.toString() == hash;
+  }
+
+  int? _rangeTotalSize(String? contentRange) {
+    if (contentRange == null) return null;
+    final match = RegExp(
+      r'^bytes (?:\d+-\d+|\*)/(\d+)$',
+    ).firstMatch(contentRange);
+    return match == null ? null : int.tryParse(match[1]!);
   }
 
   void close() {
@@ -554,11 +750,16 @@ Future<void> activatePendingContentUpdate() async {
       final relative = p.relative(entity.path, from: staged.path);
       final destination = File(p.join(support.path, area, relative));
       await destination.parent.create(recursive: true);
-      final temporary = File('${destination.path}.update');
-      if (temporary.existsSync()) await temporary.delete();
-      await entity.copy(temporary.path);
+      if (entity.path.endsWith('.part')) continue; // never finished
       if (destination.existsSync()) await destination.delete();
-      await temporary.rename(destination.path);
+      try {
+        // Same drive: instant, and needs no extra space.
+        await entity.rename(destination.path);
+      } on FileSystemException {
+        final temporary = File('${destination.path}.update');
+        await entity.copy(temporary.path);
+        await temporary.rename(destination.path);
+      }
     }
   }
 
