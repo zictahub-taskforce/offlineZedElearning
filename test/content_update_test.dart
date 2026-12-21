@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -27,6 +28,7 @@ class _FlakyServer {
 
   /// Paths that reject a Range request once, as a stale CDN can.
   final rejectRanges = <String>{};
+  final invalidRanges = <String>{};
 
   final rangeRequests = <String>[];
 
@@ -37,6 +39,7 @@ class _FlakyServer {
 
   /// Called once a file has started sending.
   void Function(String path)? onSending;
+  Future<void> Function(String path)? beforeSending;
 
   static Future<_FlakyServer> start() async {
     final context = SecurityContext()
@@ -88,10 +91,11 @@ class _FlakyServer {
       response.statusCode = HttpStatus.partialContent;
       response.headers.set(
         HttpHeaders.contentRangeHeader,
-        'bytes $start-${body.length - 1}/${body.length}',
+        'bytes ${invalidRanges.remove(path) ? 0 : start}-${body.length - 1}/${body.length}',
       );
     }
     final part = body.sublist(start);
+    await beforeSending?.call(path);
     response.contentLength = part.length;
     onSending?.call(path);
     final cut = dropAfter.remove(path);
@@ -173,8 +177,89 @@ void main() {
     return {'db': database, 'a.png': picture, 'clip.mp4': video};
   }
 
-  ContentUpdateService service() =>
-      ContentUpdateService(websiteUri: server.website);
+  ContentUpdateService service({int concurrency = 1}) => ContentUpdateService(
+    websiteUri: server.website,
+    maxConcurrentDownloads: concurrency,
+  );
+
+  test(
+    'three transfers overlap and a dropped file resumes without lost bytes',
+    () async {
+      final content = publish('v1');
+      final gate = Completer<void>();
+      var started = 0;
+      server.beforeSending = (_) async {
+        started++;
+        if (started == 3) gate.complete();
+        await gate.future.timeout(const Duration(seconds: 5));
+      };
+      server.dropAfter['files/v1/media/clip.mp4'] = 150000;
+      final updater = service(concurrency: 3);
+      await updater.download(
+        await updater.check(),
+        onProgress: (received, total) {
+          expect(received, inInclusiveRange(0, total));
+        },
+      );
+      expect(started, 4);
+      expect(
+        server.sent['files/v1/media/clip.mp4'],
+        content['clip.mp4']!.length,
+      );
+      for (final name in ['a.png', 'clip.mp4']) {
+        expect(
+          sha(
+            File(
+              p.join(support.path, 'pending-content-update', 'media', name),
+            ).readAsBytesSync(),
+          ),
+          sha(content[name]!),
+        );
+      }
+      expect(
+        File(
+          p.join(support.path, 'pending-content-update', 'update.ready'),
+        ).existsSync(),
+        isTrue,
+      );
+    },
+  );
+
+  test(
+    'pause interrupts parallel retry waits and keeps completed files',
+    () async {
+      publish('v1');
+      server.dropAfter['files/v1/media/clip.mp4'] = 1000;
+      ContentUpdateService.retryDelay = (_) => const Duration(seconds: 60);
+      final updater = service(concurrency: 3);
+      await expectLater(
+        updater
+            .download(
+              await updater.check(),
+              onProgress: (_, _) {},
+              onRetry: (_, _) => updater.pause(),
+            )
+            .timeout(const Duration(seconds: 5)),
+        throwsA(isA<DownloadPaused>()),
+      );
+      expect(
+        File(
+          p.join(support.path, 'pending-content-update', 'update.ready'),
+        ).existsSync(),
+        isFalse,
+      );
+      ContentUpdateService.retryDelay = (_) => const Duration(milliseconds: 10);
+      await service(
+        concurrency: 3,
+      ).download(await service().check(), onProgress: (_, _) {});
+      expect(
+        File(
+          p.join(support.path, 'pending-content-update', 'update.ready'),
+        ).existsSync(),
+        isTrue,
+      );
+    },
+  );
 
   test('survives the connection dropping mid-file, and resumes it', () async {
     final content = publish('v1');
@@ -216,6 +301,63 @@ void main() {
     expect(Directory(staged).existsSync(), isFalse);
     expect(await updater.isCurrent(await service().check()), isTrue);
   });
+
+  test(
+    'closing the service stops retrying and releases the download lock',
+    () async {
+      publish('v1');
+      server.dropAfter['files/v1/media/clip.mp4'] = 1000;
+      ContentUpdateService.retryDelay = (_) => const Duration(seconds: 60);
+      final updater = service(concurrency: 3);
+      final manifest = await updater.check();
+      await expectLater(
+        updater
+            .download(
+              manifest,
+              onProgress: (_, _) {},
+              onRetry: (_, _) => updater.close(),
+            )
+            .timeout(const Duration(seconds: 5)),
+        throwsA(isA<DownloadPaused>()),
+      );
+      await service(concurrency: 3).download(manifest, onProgress: (_, _) {});
+      expect(
+        File(
+          p.join(support.path, 'pending-content-update', 'update.ready'),
+        ).existsSync(),
+        isTrue,
+      );
+    },
+  );
+
+  test(
+    'two Windows app windows cannot write the same download cache',
+    () async {
+      publish('v1');
+      final started = Completer<void>();
+      final release = Completer<void>();
+      server.beforeSending = (_) async {
+        if (!started.isCompleted) started.complete();
+        await release.future;
+      };
+      final first = service();
+      final manifest = await first.check();
+      final running = first.download(manifest, onProgress: (_, _) {});
+      await started.future;
+      try {
+        await expectLater(
+          service()
+              .download(manifest, onProgress: (_, _) {})
+              .timeout(const Duration(seconds: 3)),
+          throwsA(isA<ContentIntegrityException>()),
+        );
+      } finally {
+        release.complete();
+        await running;
+      }
+    },
+    skip: !Platform.isWindows,
+  );
 
   test('pauses and continues without downloading anything twice', () async {
     final content = publish('v1');
@@ -400,6 +542,97 @@ void main() {
         ),
       );
       expect(retries, isEmpty);
+    },
+  );
+
+  test(
+    'an optimized image recovers through binary transport automatically',
+    () async {
+      final content = publish('v1');
+      const oldPath = 'files/v1/media/a.png';
+      final token = utf8
+          .encode('media/a.png')
+          .map((b) => b.toRadixString(16).padLeft(2, '0'))
+          .join();
+      final rawPath = 'files/v1/raw/$token';
+      server.files[oldPath] = bytes(1000, 9);
+      server.files[rawPath] = content['a.png']!;
+      final updater = service();
+      await updater.download(await updater.check(), onProgress: (_, _) {});
+      final downloaded = File(
+        p.join(support.path, 'pending-content-update', 'media', 'a.png'),
+      );
+      expect(sha(await downloaded.readAsBytes()), sha(content['a.png']!));
+      expect(server.sent[rawPath], content['a.png']!.length);
+      expect(
+        File(
+          p.join(support.path, 'pending-content-update', 'update.ready'),
+        ).existsSync(),
+        isTrue,
+      );
+    },
+  );
+
+  test(
+    'binary corruption retries once and never activates bad content',
+    () async {
+      publish('v1');
+      const rawPath = 'files/v1/raw/abcdef';
+      final entry =
+          (server.manifest!['files'] as List).first as Map<String, dynamic>;
+      entry['url'] = rawPath;
+      // Same size, wrong hash: size checks alone must not permit installation.
+      server.files[rawPath] = bytes(entry['size'] as int, 99);
+      final updater = service();
+      await expectLater(
+        updater.download(await updater.check(), onProgress: (_, _) {}),
+        throwsFormatException,
+      );
+      expect(server.sent[rawPath], 2 * (entry['size'] as int));
+      expect(
+        File(
+          p.join(support.path, 'pending-content-update', 'update.ready'),
+        ).existsSync(),
+        isFalse,
+      );
+    },
+  );
+
+  test(
+    'an invalid resume range automatically restarts just that file',
+    () async {
+      final content = publish('v1');
+      const rawPath = 'files/v1/raw/abcdef';
+      final entry =
+          (server.manifest!['files'] as List).first as Map<String, dynamic>;
+      entry['url'] = rawPath;
+      server.files[rawPath] = content['a.png']!;
+      server.invalidRanges.add(rawPath);
+      final hash = sha(content['a.png']!);
+      final partial = File(
+        p.join(
+          support.path,
+          'pending-content-update',
+          'media',
+          'a.png.${hash.substring(0, 16)}.part',
+        ),
+      );
+      partial.createSync(recursive: true);
+      partial.writeAsBytesSync(content['a.png']!.sublist(0, 2000));
+      final updater = service();
+      await updater.download(await updater.check(), onProgress: (_, _) {});
+      expect(
+        sha(
+          File(
+            p.join(support.path, 'pending-content-update', 'media', 'a.png'),
+          ).readAsBytesSync(),
+        ),
+        hash,
+      );
+      expect(
+        server.rangeRequests.where((path) => path == rawPath),
+        hasLength(1),
+      );
     },
   );
 

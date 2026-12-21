@@ -96,8 +96,13 @@ class _ContentUpdateScreenState extends State<ContentUpdateScreen> {
       _total = manifest.totalBytes + manifest.databaseSize;
     });
     try {
+      // Resume against the latest publication and transport links, including
+      // server fixes deployed while this screen was open.
+      final latest = await service.check();
+      if (!mounted) return;
+      _manifest = latest;
       await service.download(
-        manifest,
+        latest,
         onProgress: (received, total) {
           if (!mounted) return;
           if (received - _received < 1024 * 1024 && received < total) return;

@@ -258,16 +258,19 @@ class ContentIntegrityException implements Exception {
 /// Downloads and verifies a release into a staging folder. A small startup
 /// step installs it on the next launch, when the current SQLite file is closed.
 class ContentUpdateService {
-  ContentUpdateService({Uri? websiteUri})
-    : websiteUri = ContentServerSettings.validate(
+  ContentUpdateService({Uri? websiteUri, this.maxConcurrentDownloads = 3})
+    : assert(maxConcurrentDownloads >= 1 && maxConcurrentDownloads <= 6),
+      websiteUri = ContentServerSettings.validate(
         (websiteUri ?? Uri.parse(ContentServerSettings.defaultWebsiteUrl))
             .toString(),
       );
 
   final Uri websiteUri;
+  final int maxConcurrentDownloads;
   Uri get apiBaseUri => ContentServerSettings.apiBase(websiteUri);
   HttpClient? _client;
   bool _paused = false;
+  Completer<void>? _pauseSignal;
 
   /// How long to wait before retrying after the connection drops.
   static Duration Function(int failures) retryDelay = (failures) =>
@@ -279,13 +282,14 @@ class ContentUpdateService {
   /// Stops the download soon, keeping everything received so far.
   void pause() {
     _paused = true;
+    if (_pauseSignal?.isCompleted == false) _pauseSignal!.complete();
     _client?.close(force: true);
     _client = null;
   }
 
-  HttpClient get _http =>
-      _client ??= (createClient()
-        ..connectionTimeout = const Duration(seconds: 20));
+  HttpClient get _http => _client ??= (createClient()
+    ..connectionTimeout = const Duration(seconds: 20)
+    ..maxConnectionsPerHost = maxConcurrentDownloads);
 
   Future<ContentManifest> check() async {
     final response = await _get(apiBaseUri.resolve('manifest.json'));
@@ -324,7 +328,32 @@ class ContentUpdateService {
     required void Function(int received, int total) onProgress,
     void Function(Object error, Duration wait)? onRetry,
   }) async {
+    final support = await getApplicationSupportDirectory();
+    await support.create(recursive: true);
+    final lock = await File(
+      p.join(support.path, 'content-download.lock'),
+    ).open(mode: FileMode.append);
+    try {
+      try {
+        await lock.lock(FileLock.exclusive);
+      } on FileSystemException {
+        throw const ContentIntegrityException(
+          'Another app window is downloading content. Continue in that window or close it first.',
+        );
+      }
+      await _downloadLocked(manifest, onProgress: onProgress, onRetry: onRetry);
+    } finally {
+      await lock.close();
+    }
+  }
+
+  Future<void> _downloadLocked(
+    ContentManifest manifest, {
+    required void Function(int received, int total) onProgress,
+    void Function(Object error, Duration wait)? onRetry,
+  }) async {
     _paused = false;
+    _pauseSignal = Completer<void>();
     final support = await getApplicationSupportDirectory();
     final root = Directory(p.join(support.path, 'pending-content-update'));
     final stagingManifest = File(p.join(root.path, 'download-manifest.json'));
@@ -400,50 +429,80 @@ class ContentUpdateService {
         ),
     ];
     final total = tasks.fold<int>(0, (sum, task) => sum + task.$4);
-    var completed = 0;
-    onProgress(completed, total);
+    var received = 0;
+    final counts = List<int>.filled(tasks.length, 0);
+    var nextTask = 0;
+    final stopped = Completer<void>();
+    (Object, StackTrace)? fatal;
+    void progress(int index, int count) {
+      received += count - counts[index];
+      counts[index] = count;
+      onProgress(received, total);
+    }
+
+    onProgress(0, total);
+
+    Future<void> worker() async {
+      while (!stopped.isCompleted && !_paused && nextTask < tasks.length) {
+        final index = nextTask++;
+        final (uri, target, hash, size) = tasks[index];
+        try {
+          var failures = 0;
+          while (true) {
+            if (_paused || stopped.isCompleted) return;
+            try {
+              await _downloadFile(
+                uri,
+                target,
+                hash,
+                size,
+                (count, _) => progress(index, count),
+              );
+              break;
+            } on Object catch (error) {
+              if (_paused || stopped.isCompleted) return;
+              if (!_isNetworkProblem(error)) rethrow;
+              failures++;
+              final wait = retryDelay(failures);
+              onRetry?.call(error, wait);
+              await Future.any([
+                Future<void>.delayed(wait),
+                _pauseSignal!.future,
+                stopped.future,
+              ]);
+            }
+          }
+          if (target.path == p.join(root.path, 'content.db.gz')) {
+            await _gunzip(target, stagedDatabase);
+            if (!await _isVerified(
+              stagedDatabase,
+              manifest.databaseSha256,
+              manifest.databaseSize,
+            )) {
+              await target.delete();
+              await stagedDatabase.delete();
+              throw const FormatException(
+                'The downloaded lesson database failed verification.',
+              );
+            }
+            await target.delete();
+          }
+          progress(index, size);
+        } on Object catch (error, stack) {
+          if (!stopped.isCompleted && !_paused) {
+            fatal = (error, stack);
+            stopped.complete();
+            _client?.close(force: true);
+          }
+          return;
+        }
+      }
+    }
 
     try {
-      for (final (uri, target, hash, size) in tasks) {
-        var failures = 0;
-        while (true) {
-          if (_paused) throw const DownloadPaused();
-          try {
-            await _downloadFile(
-              uri,
-              target,
-              hash,
-              size,
-              (count, _) => onProgress(completed + count, total),
-            );
-            break;
-          } on Object catch (error) {
-            if (_paused) throw const DownloadPaused();
-            if (!_isNetworkProblem(error)) rethrow;
-            failures++;
-            final wait = retryDelay(failures);
-            onRetry?.call(error, wait);
-            await Future<void>.delayed(wait);
-          }
-        }
-        if (target.path.endsWith('.gz')) {
-          await _gunzip(target, stagedDatabase);
-          if (!await _isVerified(
-            stagedDatabase,
-            manifest.databaseSha256,
-            manifest.databaseSize,
-          )) {
-            await target.delete();
-            await stagedDatabase.delete();
-            throw const FormatException(
-              'The downloaded lesson database failed verification.',
-            );
-          }
-          await target.delete();
-        }
-        completed += size;
-        onProgress(completed, total);
-      }
+      await Future.wait(List.generate(maxConcurrentDownloads, (_) => worker()));
+      if (fatal != null) Error.throwWithStackTrace(fatal!.$1, fatal!.$2);
+      if (_paused) throw const DownloadPaused();
       if (dbChanged) await _checkSqliteHeader(stagedDatabase);
       await _removeStrays(root, manifest);
       await File(
@@ -546,7 +605,12 @@ class ContentUpdateService {
   }
 
   Future<HttpClientResponse> _get(Uri uri) async {
-    final response = await (await _http.getUrl(uri)).close();
+    final request = await _http.getUrl(uri);
+    request.headers.set(
+      HttpHeaders.cacheControlHeader,
+      'no-cache, no-transform',
+    );
+    final response = await request.close();
     if (response.statusCode != HttpStatus.ok) {
       await response.drain<void>();
       throw HttpException(
@@ -560,6 +624,11 @@ class ContentUpdateService {
   Future<HttpClientResponse> _downloadResponse(Uri uri, int offset) async {
     final request = await _http.getUrl(uri);
     request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+    request.headers.set(HttpHeaders.acceptHeader, 'application/octet-stream');
+    request.headers.set(
+      HttpHeaders.cacheControlHeader,
+      'no-cache, no-transform',
+    );
     if (offset > 0) {
       request.headers.set(HttpHeaders.rangeHeader, 'bytes=$offset-');
     }
@@ -578,13 +647,75 @@ class ContentUpdateService {
       );
       if (contentRange == null || !contentRange.startsWith('bytes $offset-')) {
         await response.drain<void>();
-        throw HttpException('Server returned an invalid byte range.', uri: uri);
+        throw const ContentIntegrityException(
+          'The server returned an invalid resume range.',
+        );
       }
     }
     return response;
   }
 
   Future<void> _downloadFile(
+    Uri uri,
+    File target,
+    String expectedHash,
+    int? expectedSize,
+    void Function(int received, int total) onProgress,
+  ) async {
+    try {
+      await _downloadFileAttempt(
+        uri,
+        target,
+        expectedHash,
+        expectedSize,
+        onProgress,
+      );
+      return;
+    } on Object catch (error) {
+      if (_paused ||
+          !(error is ContentIntegrityException ||
+              (error is FormatException &&
+                  error.message.contains('failed verification')))) {
+        rethrow;
+      }
+      // Discard only this damaged partial. Keep all verified downloads.
+      final partial = File(
+        '${target.path}.${expectedHash.substring(0, 16)}.part',
+      );
+      if (partial.existsSync()) await partial.delete();
+      var fresh = uri;
+      final relative = uri.path.substring(apiBaseUri.path.length);
+      final match = RegExp(r'^files/([^/]+)/(.+)$').firstMatch(relative);
+      if (match != null && !match[2]!.startsWith('raw/')) {
+        final token = utf8
+            .encode(match[2]!)
+            .map((b) => b.toRadixString(16).padLeft(2, '0'))
+            .join();
+        fresh = apiBaseUri.resolve('files/${match[1]}/raw/$token');
+      }
+      fresh = fresh.replace(
+        queryParameters: {
+          ...fresh.queryParameters,
+          'offline_retry': DateTime.now().microsecondsSinceEpoch.toString(),
+        },
+      );
+      try {
+        // One clean attempt through binary transport; never accept altered bytes.
+        await _downloadFileAttempt(
+          fresh,
+          target,
+          expectedHash,
+          expectedSize,
+          onProgress,
+        );
+      } on HttpException catch (retryError) {
+        if (retryError.message.contains('HTTP 404')) throw error;
+        rethrow;
+      }
+    }
+  }
+
+  Future<void> _downloadFileAttempt(
     Uri uri,
     File target,
     String expectedHash,
@@ -621,8 +752,8 @@ class ContentUpdateService {
         await response.drain<void>();
         throw ContentIntegrityException(
           'The server file is $actualSize bytes, but its manifest expects '
-          '$expectedSize bytes. Offline content needs to be republished by '
-          'the administrator.',
+          '$expectedSize bytes. The download does not match the published file. '
+          'Resume to check the latest download links.',
         );
       }
       // The server's current file is shorter or has changed since this partial
@@ -640,8 +771,8 @@ class ContentUpdateService {
         await response.drain<void>();
         throw ContentIntegrityException(
           'The server file is $actualSize bytes, but its manifest expects '
-          '$expectedSize bytes. Offline content needs to be republished by '
-          'the administrator.',
+          '$expectedSize bytes. The download does not match the published file. '
+          'Resume to check the latest download links.',
         );
       }
     }
@@ -653,9 +784,8 @@ class ContentUpdateService {
     }
     if (offset == 0 && response.statusCode == HttpStatus.partialContent) {
       await response.drain<void>();
-      throw HttpException(
+      throw const ContentIntegrityException(
         'Server returned a partial file without a resume request.',
-        uri: uri,
       );
     }
     onProgress(offset, expectedSize ?? response.contentLength);
@@ -675,8 +805,8 @@ class ContentUpdateService {
         if (temporary.existsSync()) await temporary.delete();
         throw ContentIntegrityException(
           'The server sent $received bytes, but its manifest expects '
-          '$expectedSize bytes. Offline content needs to be republished by '
-          'the administrator.',
+          '$expectedSize bytes. The download does not match the published file. '
+          'Resume to check the latest download links.',
         );
       }
       if (!await _isVerified(
@@ -713,8 +843,8 @@ class ContentUpdateService {
   }
 
   void close() {
-    _client?.close(force: true);
-    _client = null;
+    // Disposing the screen must also wake retry waits and release its cache lock.
+    pause();
   }
 }
 
