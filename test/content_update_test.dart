@@ -509,6 +509,33 @@ void main() {
   });
 
   test(
+    'a zero-byte media file downloads without a partial file to remove',
+    () async {
+      publish('v1');
+      const path = 'files/v1/media/empty.mp4';
+      const relative = 'media/empty.mp4';
+      const empty = <int>[];
+      server.files[path] = empty;
+      (server.manifest!['files'] as List).add({
+        'path': relative,
+        'url': path,
+        'size': 0,
+        'sha256': sha(empty),
+      });
+
+      final updater = service();
+      await updater.download(await updater.check(), onProgress: (_, _) {});
+
+      final downloaded = File(
+        p.join(support.path, 'pending-content-update', 'media', 'empty.mp4'),
+      );
+      expect(downloaded.existsSync(), isTrue);
+      expect(await downloaded.length(), 0);
+      expect(server.sent[path], 0);
+    },
+  );
+
+  test(
     'a server file that disagrees with its manifest fails clearly',
     () async {
       final content = publish('v1');

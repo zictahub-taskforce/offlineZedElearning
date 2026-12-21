@@ -311,12 +311,12 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
                 const SizedBox(height: 8),
                 const Text(
                   'Builds the Windows app with the latest available lessons, '
-                  'media and labs, then saves a setup EXE you can carry on a USB drive.',
+                  'media and labs, then creates a setup EXE and data parts. Copy them all to your USB drive.',
                   style: TextStyle(color: Brand.muted),
                 ),
                 const SizedBox(height: 8),
                 const Text(
-                  'This developer computer needs Flutter and Inno Setup 6 installed.',
+                  'This developer computer needs Flutter and Inno Setup 6 or 7 installed.',
                   style: TextStyle(color: Brand.muted),
                 ),
                 const SizedBox(height: 16),

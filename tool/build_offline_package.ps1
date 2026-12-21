@@ -131,6 +131,26 @@ function Receive-VerifiedFile([string] $Url, [string] $Path, [string] $Hash, [lo
     Move-Item -LiteralPath $temporary -Destination $Path -Force
 }
 
+function Copy-VerifiedFile([string] $Source, [string] $Destination, [string] $Hash, [long] $Size) {
+    if (Test-Path -LiteralPath $Destination) {
+        $destinationItem = Get-Item -LiteralPath $Destination
+        if ($destinationItem.Length -eq $Size -and
+            (Get-FileHash -LiteralPath $Destination -Algorithm SHA256).Hash -eq $Hash.ToUpperInvariant()) {
+            return $true
+        }
+    }
+    if (-not (Test-Path -LiteralPath $Source)) { return $false }
+
+    $sourceItem = Get-Item -LiteralPath $Source
+    if ($sourceItem.Length -ne $Size -or
+        (Get-FileHash -LiteralPath $Source -Algorithm SHA256).Hash -ne $Hash.ToUpperInvariant()) {
+        return $false
+    }
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Destination) | Out-Null
+    Copy-Item -LiteralPath $Source -Destination $Destination -Force
+    return $true
+}
+
 function Assert-SqliteDatabase([string] $Path) {
     $stream = [System.IO.File]::OpenRead($Path)
     try {
@@ -150,11 +170,21 @@ try {
     }
     $compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
     if (-not $compiler) {
-        $candidate = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
-        if (Test-Path -LiteralPath $candidate) { $compiler = Get-Item -LiteralPath $candidate }
+        $compilerCandidates = @(
+            (Join-Path $env:ProgramFiles "Inno Setup 7\ISCC.exe"),
+            (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe"),
+            (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 7\ISCC.exe"),
+            (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe")
+        )
+        foreach ($candidate in $compilerCandidates) {
+            if (Test-Path -LiteralPath $candidate) {
+                $compiler = Get-Item -LiteralPath $candidate
+                break
+            }
+        }
     }
     if (-not $compiler) {
-        throw "Inno Setup 6 is required to create the installable setup EXE."
+        throw "Inno Setup 6 or 7 is required to create the installable setup EXE. It is a developer tool and is not bundled with the app. Install it from https://jrsoftware.org/isdl.php, then reopen the app or terminal and retry."
     }
     $compilerPath = if ($compiler.Source) { $compiler.Source } else { $compiler.FullName }
     $versionLine = Select-String -Path (Join-Path $repoRoot "pubspec.yaml") -Pattern '^version:\s*([0-9]+\.[0-9]+\.[0-9]+)' | Select-Object -First 1
@@ -197,7 +227,13 @@ try {
     [System.IO.File]::WriteAllText($stageVersion, [string] $manifest.version)
     $databaseStage = Join-Path $stagePath "content.db"
     $dbUrl = Get-FileUrl $baseUri $manifest.database.path
-    Receive-VerifiedFile $dbUrl $databaseStage $manifest.database.sha256 ([long] $manifest.database.size)
+    $appContentRoot = Join-Path $env:APPDATA "ZICTA\zedElearning Offline"
+    $cachedDatabase = Join-Path $appContentRoot "content.db"
+    if (Copy-VerifiedFile $cachedDatabase $databaseStage $manifest.database.sha256 ([long] $manifest.database.size)) {
+        Write-Host "Reusing the verified lesson database already downloaded by the app."
+    } else {
+        Receive-VerifiedFile $dbUrl $databaseStage $manifest.database.sha256 ([long] $manifest.database.size)
+    }
     Assert-SqliteDatabase $databaseStage
 
     foreach ($file in $manifest.files) {
@@ -209,8 +245,13 @@ try {
         }
         $destination = Join-Path $stagePath ($relative.Replace('/', '\'))
         $url = Get-FileUrl $baseUri ([string] $file.url)
-        Write-Host "Downloading $relative"
-        Receive-VerifiedFile $url $destination $file.sha256 ([long] $file.size)
+        $cachedFile = Join-Path $appContentRoot ($relative.Replace('/', '\'))
+        if (Copy-VerifiedFile $cachedFile $destination $file.sha256 ([long] $file.size)) {
+            Write-Host "Reusing verified downloaded content: $relative"
+        } else {
+            Write-Host "Downloading $relative"
+            Receive-VerifiedFile $url $destination $file.sha256 ([long] $file.size)
+        }
     }
 
     # Promote only the verified snapshot. These output folders are generated

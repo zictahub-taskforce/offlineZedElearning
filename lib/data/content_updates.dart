@@ -682,7 +682,7 @@ class ContentUpdateService {
       final partial = File(
         '${target.path}.${expectedHash.substring(0, 16)}.part',
       );
-      if (partial.existsSync()) await partial.delete();
+      await _deleteIfPresent(partial);
       var fresh = uri;
       final relative = uri.path.substring(apiBaseUri.path.length);
       final match = RegExp(r'^files/([^/]+)/(.+)$').firstMatch(relative);
@@ -731,14 +731,15 @@ class ContentUpdateService {
       return;
     }
     if (target.existsSync()) await target.delete();
-    var offset = temporary.existsSync() ? await temporary.length() : 0;
-    if (expectedSize != null && offset >= expectedSize) {
+    final hasTemporary = temporary.existsSync();
+    var offset = hasTemporary ? await temporary.length() : 0;
+    if (hasTemporary && expectedSize != null && offset >= expectedSize) {
       if (await _isVerified(temporary, expectedHash, expectedSize)) {
         await temporary.rename(target.path);
         onProgress(expectedSize, expectedSize);
         return;
       }
-      await temporary.delete();
+      await _deleteIfPresent(temporary);
       offset = 0;
     }
 
@@ -759,7 +760,7 @@ class ContentUpdateService {
       // The server's current file is shorter or has changed since this partial
       // was saved. Discard just this partial and make one fresh request.
       await response.drain<void>();
-      if (temporary.existsSync()) await temporary.delete();
+      await _deleteIfPresent(temporary);
       offset = 0;
       response = await _downloadResponse(uri, 0);
     }
@@ -802,7 +803,7 @@ class ContentUpdateService {
       await output.flush();
       await output.close();
       if (expectedSize != null && received != expectedSize) {
-        if (temporary.existsSync()) await temporary.delete();
+        await _deleteIfPresent(temporary);
         throw ContentIntegrityException(
           'The server sent $received bytes, but its manifest expects '
           '$expectedSize bytes. The download does not match the published file. '
@@ -814,7 +815,7 @@ class ContentUpdateService {
         expectedHash,
         expectedSize ?? received,
       )) {
-        await temporary.delete();
+        await _deleteIfPresent(temporary);
         throw const FormatException(
           'A downloaded content file failed verification.',
         );
@@ -832,6 +833,17 @@ class ContentUpdateService {
     if (!file.existsSync() || await file.length() != size) return false;
     final digest = await sha256.bind(file.openRead()).first;
     return digest.toString() == hash;
+  }
+
+  /// A partial may already have been removed by the failed download attempt or
+  /// by another cleanup task. Ignore only that missing-file race; preserve
+  /// permission and other filesystem errors.
+  Future<void> _deleteIfPresent(File file) async {
+    try {
+      await file.delete();
+    } on FileSystemException {
+      if (await file.exists()) rethrow;
+    }
   }
 
   int? _rangeTotalSize(String? contentRange) {
