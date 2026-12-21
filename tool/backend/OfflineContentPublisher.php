@@ -47,6 +47,7 @@ final class OfflineContentPublisher
 
     private string $root;
     private array $fileHashCache = [];
+    private ?array $mediaBasenameIndex = null;
 
     public function __construct()
     {
@@ -826,6 +827,38 @@ final class OfflineContentPublisher
             foreach ($roots as $root) {
                 if ($root && str_starts_with($real, $root.DIRECTORY_SEPARATOR)) return $real;
             }
+        }
+
+        // Legacy rows sometimes say mediafiles/<hash> although the image was
+        // saved to the uploads disk (or vice versa). Recover only an unambiguous
+        // same-name file from known public media roots.
+        $name = basename($relative);
+        if ($name === '') return null;
+        if ($this->mediaBasenameIndex === null) {
+            $index = [];
+            $mediaDirs = [
+                storage_path('app/public/uploads'), storage_path('app/public/mediafiles'),
+                public_path('uploads'), public_path('mediafiles'),
+            ];
+            $visited = [];
+            foreach ($mediaDirs as $mediaDir) {
+                $realDir = realpath($mediaDir);
+                if (!$realDir || isset($visited[$realDir])) continue;
+                $visited[$realDir] = true;
+                $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($realDir, \FilesystemIterator::SKIP_DOTS));
+                foreach ($iterator as $item) {
+                    if (!$item->isFile()) continue;
+                    $realFile = $item->getRealPath();
+                    if ($realFile) $index[$item->getFilename()][] = $realFile;
+                }
+            }
+            $this->mediaBasenameIndex = $index;
+        }
+        $matches = array_values(array_unique($this->mediaBasenameIndex[$name] ?? []));
+        if (count($matches) === 1) return $matches[0];
+        if (count($matches) > 1) {
+            $hashes = array_unique(array_map('hash_file', array_fill(0, count($matches), 'sha256'), $matches));
+            if (count($hashes) === 1) return $matches[0];
         }
         return null;
     }
