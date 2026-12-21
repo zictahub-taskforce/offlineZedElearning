@@ -14,7 +14,7 @@ use RuntimeException;
 final class OfflineContentPublisher
 {
     // Bump when bundle layout or file resolution changes, to invalidate older immutable bundles.
-    private const BUNDLE_REVISION = 3;
+    private const BUNDLE_REVISION = 4;
 
     private const TABLES = [
         'grades', 'subjects', 'syllabi', 'topics', 'subtopics', 'outcomes',
@@ -48,6 +48,7 @@ final class OfflineContentPublisher
     private string $root;
     private array $fileHashCache = [];
     private ?array $mediaBasenameIndex = null;
+    private array $omittedFiles = [];
 
     public function __construct()
     {
@@ -160,6 +161,7 @@ final class OfflineContentPublisher
             return ['busy' => false, 'finished' => true, 'started' => true, 'phase' => 'done',
                 'label' => 'Ready for offline downloads', 'percent' => 100, 'detail' => null,
                 'version' => $state['version'], 'file_count' => $state['file_count'] ?? 0,
+                'omitted_file_count' => $state['omitted_file_count'] ?? 0,
                 'database_bytes' => $state['database_bytes'] ?? 0];
         }
 
@@ -206,6 +208,7 @@ final class OfflineContentPublisher
 
             return ['version' => $version, 'phase' => 'done',
                 'file_count' => count($manifest['files'] ?? []),
+                'omitted_file_count' => count($manifest['omitted_files'] ?? []),
                 'database_bytes' => $manifest['database']['size'] ?? 0];
         }
         $temp = '.building-'.bin2hex(random_bytes(8));
@@ -288,6 +291,7 @@ final class OfflineContentPublisher
             case 'collect':
                 $files = $this->collectFiles($dir);
                 file_put_contents($dir.'/files.pending.json', json_encode($files, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
+                file_put_contents($dir.'/files.omitted.json', json_encode($this->omittedFiles, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
                 file_put_contents($dir.'/files.hashed.jsonl', '');
 
                 return [...$state, 'phase' => 'hash', 'hashed' => 0, 'total' => count($files)];
@@ -329,6 +333,8 @@ final class OfflineContentPublisher
     {
         $version = $state['version'];
         $files = [];
+        $omitted = is_file($dir.'/files.omitted.json')
+            ? (json_decode((string) file_get_contents($dir.'/files.omitted.json'), true) ?: []) : [];
         $map = [];
         foreach (file($dir.'/files.hashed.jsonl', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] as $line) {
             $file = json_decode($line, true, 512, JSON_THROW_ON_ERROR);
@@ -355,10 +361,14 @@ final class OfflineContentPublisher
                 'sha256' => hash_file('sha256', $dir.'/content.db.gz'),
             ],
             'files' => $files,
+            // Missing optional media does not make the rest of the package unusable.
+            // Keep a record so a content editor can repair it later.
+            'omitted_files' => $omitted,
         ];
         file_put_contents($dir.'/files.json', json_encode($map, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
         file_put_contents($dir.'/manifest.json', json_encode($manifest, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
         @unlink($dir.'/files.pending.json');
+        @unlink($dir.'/files.omitted.json');
         @unlink($dir.'/files.hashed.jsonl');
 
         $directory = $this->root.'/'.$version;
@@ -371,6 +381,7 @@ final class OfflineContentPublisher
         $this->pruneOldBundles($directory);
 
         return ['version' => $version, 'phase' => 'done', 'file_count' => count($files),
+            'omitted_file_count' => count($omitted),
             'database_bytes' => $manifest['database']['size']];
     }
 
@@ -734,6 +745,7 @@ final class OfflineContentPublisher
     private function collectFiles(string $directory): array
     {
         $db = $this->sqlite($directory);
+        $missing = [];
         // Activity fields are paths on the uploads disk, often without an
         // uploads/ prefix. Preserve the authored chips as well as the background.
         foreach (['texts' => 'text_id', 'questions' => 'question_id'] as $table => $key) {
@@ -757,7 +769,12 @@ final class OfflineContentPublisher
                         $source = $this->resolveMedia($relative);
                         if ($source) break;
                     }
-                    if (!$source) throw new RuntimeException("Missing activity resource: $table {$row[$key]} $column $raw");
+                    if (!$source) {
+                        $missing[$relative] = ['path' => $relative, 'reason' => 'source_missing'];
+                        $update = $db->prepare("UPDATE `$table` SET `$column` = '' WHERE `$key` = ?");
+                        $update->execute([$row[$key]]);
+                        continue;
+                    }
                     if ($column === 'images') {
                         $chips = json_decode(file_get_contents($source), true, 512, JSON_THROW_ON_ERROR);
                         if (is_string($chips)) $chips = json_decode($chips, true, 512, JSON_THROW_ON_ERROR);
@@ -794,10 +811,16 @@ final class OfflineContentPublisher
             if (str_contains($relative, '..') || str_contains($relative, '\\')) continue;
             $source = $this->resolveMedia($relative);
             if (!$source) {
-                throw new RuntimeException('Published content references a missing media file: '.$relative.'. Restore it or update the lesson before publishing offline content.');
+                $missing[$relative] = ['path' => $relative, 'reason' => 'source_missing'];
+                continue;
             }
             $files[] = ['path' => 'media/'.$relative, 'source' => $source];
         }
+
+        if ($missing) {
+            $this->sanitizeMissingMedia($db, array_keys($missing));
+        }
+        $this->omittedFiles = array_values($missing);
 
         // A separately built labs bundle can be deployed here. It is optional.
         $labsRoot = public_path('offline-content/labs');
@@ -812,6 +835,86 @@ final class OfflineContentPublisher
         usort($files, fn ($a, $b) => strcmp($a['path'], $b['path']));
 
         return $files;
+    }
+
+    /** Remove references to unavailable files while preserving surrounding lesson content. */
+    private function sanitizeMissingMedia(PDO $db, array $missing): void
+    {
+        $missing = array_fill_keys(array_map(fn ($path) => strtolower(ltrim(str_replace('\\', '/', $path), '/')), $missing), true);
+        foreach (self::MEDIA_COLUMNS as $table => $columns) {
+            $key = self::KEYS[$table] ?? null;
+            if (!$key) continue;
+            $available = array_intersect($columns, array_column($db->query('PRAGMA table_info(`'.$table.'`)')->fetchAll(PDO::FETCH_ASSOC), 'name'));
+            foreach ($available as $column) {
+                $select = $db->query("SELECT `$key`, `$column` FROM `$table` WHERE `$column` IS NOT NULL AND `$column` <> ''");
+                $update = $db->prepare("UPDATE `$table` SET `$column` = ? WHERE `$key` = ?");
+                while ([$id, $value] = $select->fetch(PDO::FETCH_NUM)) {
+                    $clean = $this->removeMissingMediaReferences((string) $value, $missing);
+                    if ($clean !== (string) $value) $update->execute([$clean, $id]);
+                }
+            }
+        }
+    }
+
+    private function removeMissingMediaReferences(string $value, array $missing): string
+    {
+        $decoded = json_decode($value, true);
+        if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
+            $clean = $this->cleanMissingMediaJson($decoded, $missing);
+            return json_encode($clean, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+        }
+
+        if (str_contains($value, '<') && class_exists(DOMDocument::class)) {
+            $prior = libxml_use_internal_errors(true);
+            $document = new DOMDocument('1.0', 'UTF-8');
+            $document->loadHTML('<?xml encoding="utf-8" ?><div>'.$value.'</div>', LIBXML_HTML_NOIMPLIED | LIBXML_HTML_NODEFDTD);
+            $xpath = new \DOMXPath($document);
+            foreach ($xpath->query('//*[@src or @poster or @href]') ?: [] as $node) {
+                foreach (['src', 'poster', 'href'] as $attribute) {
+                    if (!$node->hasAttribute($attribute) || !$this->isMissingMediaReference($node->getAttribute($attribute), $missing)) continue;
+                    if (in_array(strtolower($node->nodeName), ['img', 'video', 'audio', 'source', 'iframe'], true)) {
+                        $node->parentNode?->removeChild($node);
+                    } else {
+                        $node->removeAttribute($attribute);
+                    }
+                    break;
+                }
+            }
+            $output = '';
+            $root = $document->getElementsByTagName('div')->item(0);
+            if ($root) foreach ($root->childNodes as $child) $output .= $document->saveHTML($child);
+            libxml_clear_errors();
+            libxml_use_internal_errors($prior);
+            return trim($output);
+        }
+
+        if ($this->isMissingMediaReference($value, $missing)) return '';
+        return preg_replace_callback(
+            '~(?:https?://[^/\s"\'<>]+)?/storage/((?:uploads|mediafiles)/[^"\'\s<>?#\\\\]+)|\b((?:uploads|mediafiles)/[^"\'\s<>?#\\\\]+)~i',
+            function (array $match) use ($missing): string {
+                $reference = rawurldecode($match[1] ?: $match[2]);
+                return isset($missing[strtolower(ltrim($reference, '/'))]) ? '' : $match[0];
+            },
+            $value
+        ) ?? $value;
+    }
+
+    private function cleanMissingMediaJson(mixed $value, array $missing): mixed
+    {
+        if (is_string($value)) return $this->removeMissingMediaReferences($value, $missing);
+        if (!is_array($value)) return $value;
+        foreach ($value as $key => $item) $value[$key] = $this->cleanMissingMediaJson($item, $missing);
+        return $value;
+    }
+
+    private function isMissingMediaReference(string $value, array $missing): bool
+    {
+        $value = html_entity_decode(str_replace('\\/', '/', trim($value)), ENT_QUOTES | ENT_HTML5);
+        if ($value === '') return false;
+        $path = rawurldecode(parse_url($value, PHP_URL_PATH) ?: $value);
+        if (preg_match('~(?:^|/)storage/((?:uploads|mediafiles)/.+)$~i', $path, $match)) $path = $match[1];
+        $path = strtolower(ltrim($path, '/'));
+        return isset($missing[$path]);
     }
 
     private function resolveMedia(string $relative): ?string
