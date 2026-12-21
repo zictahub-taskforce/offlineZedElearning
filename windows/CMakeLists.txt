@@ -50,6 +50,15 @@ add_subdirectory("runner")
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
+# webview_windows still includes the experimental coroutine header through
+# C++/WinRT. MSVC 14.52 (Visual Studio 2026) turns its deprecation into STL1011.
+# Silence that compatibility diagnostic for this plugin until it uses the
+# standard C++20 coroutine header.
+if(TARGET webview_windows_plugin)
+  target_compile_definitions(webview_windows_plugin PRIVATE
+    _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
+  )
+endif()
 
 # === Installation ===
 # Support files are copied into place next to the executable, so that it can

@@ -11,7 +11,7 @@ On a Windows 10 or 11, 64-bit computer, install:
 
 - **Git**
 - **Flutter stable** (the project requires Dart 3.9 or later; Flutter 3.44.2 was last recorded as tested)
-- **Visual Studio 2022 Build Tools** with the **Desktop development with C++** workload and Windows SDK
+- **Visual Studio** or **Build Tools for Visual Studio** with the **Desktop development with C++** workload and Windows SDK
 - **Python 3** for the optional database, media and virtual lab preparation tools
 - **Inno Setup 6** to create the installable setup EXE
 
@@ -53,6 +53,14 @@ The app needs a generated lesson database. Generated content files are deliberat
 python -m pip install beautifulsoup4
 python tool/build_offline_db.py "C:\path\to\elearning.sql"
 ```
+
+If the public offline content API is deployed, a SQL export is not needed for local development. Download and verify the published SQLite lesson database with:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tool\download_offline_database.ps1
+```
+
+This prepares the lesson database used by `flutter test` and `flutter run`. It does not download pictures or videos; media streams from the website when online. The database contains published curriculum content only. The download is checked against the API manifest's size and SHA-256 before it replaces the local file.
 
 Optional local media and lab preparation:
 
@@ -137,7 +145,7 @@ To update lessons on an installed computer, connect to the internet and use **Se
 |---|---|
 | `flutter` is not recognized | Add Flutter's `bin` directory to PATH and reopen the terminal. |
 | `Building with plugins requires symlink support` | Enable Windows Developer Mode, then run the command again. |
-| `Unable to find suitable Visual Studio toolchain` | Install Visual Studio 2022 Build Tools with the Desktop development with C++ workload and Windows SDK. |
+| `Unable to find suitable Visual Studio toolchain` | Install Visual Studio or Build Tools with the Desktop development with C++ workload and Windows SDK. |
 | The app cannot open lessons after cloning | Generate the local SQLite database from an authorized SQL export as shown above. |
 | `Inno Setup 6 is required` | Install Inno Setup 6 on the build computer and rerun the installer build. |
 | The manifest or downloads cannot be reached | Check the website root and ask the web team to verify the live offline content API. |

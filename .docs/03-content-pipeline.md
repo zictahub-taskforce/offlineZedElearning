@@ -40,6 +40,16 @@ Ask the maintainer for access to the production database, and export it
 with phpMyAdmin's default SQL format. The parser relies on phpMyAdmin's
 layout: one `INSERT` per table and one row per line.
 
+For development, when the public offline content API is deployed, download the
+published database instead of handling a production SQL export:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tool\download_offline_database.ps1
+```
+
+The script verifies the manifest's byte size and SHA-256, checks the SQLite
+header, then installs the content-only database under `assets/sqlite_db_files/`.
+
 ## `tool/build_offline_db.py`
 
 ```

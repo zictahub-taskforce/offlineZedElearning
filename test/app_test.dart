@@ -116,11 +116,13 @@ void main() {
     expect(find.text('PICK YOUR GRADE'), findsOneWidget);
     await shot(tester, '2_landing');
 
-    await tester.tap(
-      find
-          .descendant(of: find.byType(AppShell), matching: find.text('Physics'))
-          .first,
+    final physics = session.gradeSubjects.firstWhere(
+      (subject) => subject.name == 'Physics',
     );
+    // The complete published subject list can extend below the sidebar fold.
+    // Open the subject route directly so this flow does not depend on the
+    // current window height or which sidebar items have been built lazily.
+    await go(tester, '/subject/${physics.syllabusId}');
     await settle(tester);
     await shot(tester, '3_subject');
 
