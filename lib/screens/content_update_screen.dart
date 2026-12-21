@@ -100,7 +100,10 @@ class _ContentUpdateScreenState extends State<ContentUpdateScreen> {
       // server fixes deployed while this screen was open.
       final latest = await service.check();
       if (!mounted) return;
-      _manifest = latest;
+      setState(() {
+        _manifest = latest;
+        _total = latest.totalBytes + latest.databaseSize;
+      });
       await service.download(
         latest,
         onProgress: (received, total) {

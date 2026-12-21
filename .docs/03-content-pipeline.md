@@ -66,8 +66,8 @@ It takes about a minute. Here is what it does:
    keeping only the columns the schema has.
 3. **Removes anything that shouldn't ship:** deleted rows, lessons not
    published (`status <> 3`), and everything reachable only through those. It
-   also drops drag-and-drop questions, which need image pieces that only
-   exist on the server, and any assessments left empty.
+   retains drag-and-drop questions and their saved geometry and image fields,
+   and removes any assessments left empty.
 4. **Normalises the data:**
    - media paths: older uploads store a bare file name, but the server keeps
      them in `mediafiles/`;
@@ -218,6 +218,18 @@ content. To include updateable labs, publish the lab bundle under
 keeps its existing local labs bundle.
 
 ## Updating content
+
+Activity export revision 3 retains drag-and-drop assessments, resolves backgrounds
+from the uploads disk and legacy public storage, and embeds saved image-piece
+lists in the exported SQLite database. The desktop uses those saved pieces and
+only crops the background for legacy activities without saved pieces. Backgrounds,
+assessment option images, hints and practical-activity illustrations are included
+in the media manifest. Missing referenced files stop publication with an error.
+
+After deploying this publisher change, run **Offline content > Build now** on the
+web and wait for **Ready**, then **Update all content** on the desktop and restart.
+Rebuild installers after that publication so they include the corrected snapshot.
+Existing installers cannot recover resources omitted from their old manifest.
 
 1. Get a fresh export.
 2. Run `build_offline_db.py`, then `download_media.py`, which only fetches

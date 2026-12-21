@@ -23,6 +23,86 @@ Question question(
 int earned(Question q, Object? answer) => markAnswer(q, answer).earned;
 
 void main() {
+  test('web aliases and double encoded object options remain answerable', () {
+    final q = Question.fromRow({
+      'question_id': '3',
+      'question_type': 'multiple-choice',
+      'options': jsonEncode(
+        jsonEncode({
+          '0': {'text': 'First'},
+          '1': {'option_text': 'Second'},
+        }),
+      ),
+      'correct_answer': jsonEncode(['Second']),
+    });
+    expect(q.type, 'multiplechoice');
+    expect(q.options, ['First', 'Second']);
+    expect(earned(q, 'Second'), 1);
+    for (final alias in ['true_or_false', 'true/false', 'true-false']) {
+      expect(earned(question(alias, correct: '["True"]'), 'True'), 1);
+    }
+    expect(
+      earned(
+        question(
+          'multi_select',
+          options: ['First', 'Second', 'Third'],
+          correct: '[0,2]',
+        ),
+        {'First', 'Third'},
+      ),
+      2,
+    );
+  });
+
+  test(
+    'blank marking uses authored answers and string IDs, with optional any order',
+    () {
+      final row = <String, Object?>{
+        'question_id': 1,
+        'question_type': 'fill_in_the_blank',
+        'words': jsonEncode([
+          {'id': '1', 'word': '___'},
+          {'id': '2', 'word': '___'},
+        ]),
+        'answers': jsonEncode([
+          {
+            'content': {'id': 1, 'word': 'True'},
+          },
+          {
+            'content': {'id': '2', 'word': 'False'},
+          },
+        ]),
+      };
+      final strict = Question.fromRow(row);
+      expect(earned(strict, {1: 'true', 2: 'false'}), 2);
+      expect(earned(strict, {1: 'false', 2: 'true'}), 0);
+      expect(isQuestionAnswered(strict, {1: 'true'}), isFalse);
+      final unordered = Question.fromRow({...row, 'blanks_any_order': 1});
+      expect(earned(unordered, {'1': 'false', '2': 'true'}), 2);
+      expect(earned(unordered, {1: 'true', 2: 'true'}), 1);
+      expect(earned(unordered, {}), 0);
+    },
+  );
+
+  test('legacy blanks without word objects still provide answer fields', () {
+    final q = question('fillintheblank', correct: '["water","air"]');
+    expect(q.legacyBlanks, isTrue);
+    expect(q.blanks.length, 2);
+    expect(earned(q, {0: 'water', 1: 'air'}), 2);
+  });
+
+  test('different image filename case is not scored as the same image', () {
+    final q = question(
+      'multiplechoice',
+      options: ['<img src="A.png">', '<img src="a.png">'],
+      correct: '<img src="A.png">',
+    );
+    expect(earned(q, '<img src="a.png">'), 0);
+  });
+
+  test('unsupported question types do not award invented marks', () {
+    expect(earned(question('unknown', correct: 'x'), 'x'), 0);
+  });
   test('multiple choice ignores case and markup, not content', () {
     final q = question(
       'multiplechoice',

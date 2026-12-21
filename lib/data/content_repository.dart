@@ -125,7 +125,7 @@ class ContentRepository {
     for (final r in await _db.rawQuery(
       '''
         SELECT lt.lesson_phase_id, x.text_content,
-               x.practical_activity_tip, x.selections, x.main_image
+               x.practical_activity_tip, x.selections, x.main_image, x.images
         FROM lesson_texts lt JOIN texts x USING (text_id)
         JOIN lesson_phases lp USING (lesson_phase_id)
         WHERE lp.lesson_id = ?
@@ -138,6 +138,7 @@ class ContentRepository {
           html: r['text_content'] as String? ?? '',
           practicalTip: r['practical_activity_tip'] as String? ?? '',
           activityImage: r['main_image'] as String? ?? '',
+          activityImages: r['images'],
           activitySelections: r['selections'],
         ),
       );

@@ -109,6 +109,7 @@ class ContentBlock {
     this.practicalTip = '',
     this.activityImage = '',
     this.activitySelections,
+    this.activityImages,
   });
 
   final String html;
@@ -123,6 +124,7 @@ class ContentBlock {
   final String practicalTip;
   final String activityImage;
   final Object? activitySelections;
+  final Object? activityImages;
 
   bool get hasMedia => mediaUrl.isNotEmpty;
   bool get hasPracticalActivity =>
@@ -142,25 +144,65 @@ class Question {
     this.hint = '',
     this.selections,
     this.mainImage = '',
+    this.images,
+    this.blanksAnyOrder = false,
+    this.legacyBlanks = false,
   });
 
   factory Question.fromRow(Map<String, Object?> row) {
     final blanks = {
-      for (final a in _list(row['answers'])) (a as Map)['content']['id'],
+      for (final a in _list(row['answers']).whereType<Map>())
+        if (a['content'] is Map && _id(a['content']['id']) != null)
+          _id(a['content']['id'])!: '${a['content']['word'] ?? ''}',
     };
+    final type = normalizeQuestionType('${row['question_type']}');
+    final correct = _decodeJson(row['correct_answer']);
     return Question(
-      id: row['question_id'] as int,
-      type: row['question_type'] as String,
+      id: _id(row['question_id']) ?? 0,
+      type: type,
       text: row['question_text'] as String? ?? '',
-      options: _list(row['options']).whereType<String>().toList(),
-      correctAnswer: row['correct_answer'] as String?,
+      options: _list(
+        row['options'],
+      ).map(_optionText).where((s) => s.isNotEmpty).toList(),
+      correctAnswer: correct == null
+          ? null
+          : correct is List || correct is Map
+          ? (type == 'multiplechoice' || type == 'trueorfalse'
+                ? _optionText(_list(correct).firstOrNull)
+                : jsonEncode(correct))
+          : '$correct',
       words: [
-        for (final w in _list(row['words']).cast<Map>())
-          BlankWord(w['id'] as int, '${w['word']}', blanks.contains(w['id'])),
+        for (final w in _list(row['words']).whereType<Map>())
+          if (_id(w['id']) != null)
+            BlankWord(
+              _id(w['id'])!,
+              '${w['word'] ?? ''}',
+              blanks.containsKey(_id(w['id'])),
+              correct: blanks[_id(w['id'])],
+            ),
+        if (type == 'fillintheblanksnew' && _list(row['words']).isEmpty)
+          if (blanks.isNotEmpty)
+            for (final entry in blanks.entries)
+              BlankWord(entry.key, '', true, correct: entry.value)
+          else
+            for (final entry
+                in (_list(correct).isNotEmpty
+                        ? _list(correct)
+                        : correct == null
+                        ? []
+                        : [correct])
+                    .indexed)
+              BlankWord(entry.$1, '', true, correct: _optionText(entry.$2)),
       ],
       hint: row['hint'] as String? ?? '',
       selections: _decodeJson(row['selections']),
       mainImage: row['main_image'] as String? ?? '',
+      images: _decodeJson(row['images']),
+      blanksAnyOrder:
+          row['blanks_any_order'] == true ||
+          row['blanks_any_order'] == 1 ||
+          row['blanks_any_order'] == '1',
+      legacyBlanks: type == 'fillintheblanksnew' && _list(row['words']).isEmpty,
     );
   }
 
@@ -188,34 +230,77 @@ class Question {
   /// Drag-and-drop puzzle geometry and its uploaded background image.
   final Object? selections;
   final String mainImage;
+  final Object? images;
+  final bool blanksAnyOrder;
+  final bool legacyBlanks;
 
   Iterable<BlankWord> get blanks => words.where((w) => w.isBlank);
-  List<String> get correctOptions =>
-      _list(correctAnswer).whereType<String>().toList();
+  List<String> get correctOptions => _list(correctAnswer).isNotEmpty
+      ? _list(correctAnswer).map(_optionText).toList()
+      : (correctAnswer?.trim().isNotEmpty == true ? [correctAnswer!] : []);
 }
 
 class BlankWord {
-  const BlankWord(this.id, this.word, this.isBlank);
+  const BlankWord(this.id, this.word, this.isBlank, {String? correct})
+    : correct = correct ?? word;
 
   final int id;
   final String word;
   final bool isBlank;
+  final String correct;
 }
 
 List<dynamic> _list(Object? json) {
-  if (json is! String || json.isEmpty) return const [];
-  try {
-    final value = jsonDecode(json);
-    return value is List ? value : const [];
-  } on FormatException {
-    return const [];
-  }
+  final value = _decodeJson(json);
+  return value is List
+      ? value
+      : value is Map
+      ? value.values.toList()
+      : const [];
 }
+
+int? _id(Object? value) => value is int ? value : int.tryParse('$value');
+String _optionText(Object? value) => value is Map
+    ? '${value['text'] ?? value['option_text'] ?? value['content'] ?? ''}'
+    : value == null
+    ? ''
+    : '$value';
+
+String normalizeQuestionType(String type) =>
+    const {
+      'multiple_choice': 'multiplechoice',
+      'multiple-choice': 'multiplechoice',
+      'single': 'multiplechoice',
+      'true_false': 'trueorfalse',
+      'true_or_false': 'trueorfalse',
+      'true/false': 'trueorfalse',
+      'true-false': 'trueorfalse',
+      'short_answer': 'shortanswer',
+      'text': 'shortanswer',
+      'check_list': 'checklist',
+      'multi_select': 'checklist',
+      'multiple_select': 'checklist',
+      'multiple-select': 'checklist',
+      'fillintheblank': 'fillintheblanksnew',
+      'fill_in_the_blank': 'fillintheblanksnew',
+      'fill_in_blanks_new': 'fillintheblanksnew',
+      'drag_and_drop': 'draganddrop',
+      'dragdrop': 'draganddrop',
+    }[type.trim().toLowerCase()] ??
+    type.trim().toLowerCase();
 
 Object? _decodeJson(Object? value) {
   if (value is! String || value.isEmpty) return value;
   try {
-    return jsonDecode(value);
+    final decoded = jsonDecode(value);
+    if (decoded is String && decoded != value) {
+      try {
+        return jsonDecode(decoded);
+      } on FormatException {
+        return decoded;
+      }
+    }
+    return decoded;
   } on FormatException {
     return value;
   }

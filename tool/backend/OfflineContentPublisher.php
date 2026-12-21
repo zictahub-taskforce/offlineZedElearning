@@ -13,6 +13,9 @@ use RuntimeException;
 /** Builds privacy-safe SQLite snapshots for the offline Windows app. */
 final class OfflineContentPublisher
 {
+    // Bump when bundle layout or file resolution changes, to invalidate older immutable bundles.
+    private const BUNDLE_REVISION = 3;
+
     private const TABLES = [
         'grades', 'subjects', 'syllabi', 'topics', 'subtopics', 'outcomes',
         'lessons', 'lesson_phase_types', 'lesson_phases', 'texts', 'lesson_texts',
@@ -30,6 +33,10 @@ final class OfflineContentPublisher
     ];
 
     private const QUESTION_ALIASES = [
+        'multiple-choice' => 'multiplechoice',
+        'true_or_false' => 'trueorfalse', 'true/false' => 'trueorfalse', 'true-false' => 'trueorfalse',
+        'check_list' => 'checklist', 'multi_select' => 'checklist', 'multiple-select' => 'checklist',
+        'drag_and_drop' => 'draganddrop', 'dragdrop' => 'draganddrop',
         'multiple_choice' => 'multiplechoice', 'single' => 'multiplechoice',
         'true_false' => 'trueorfalse', 'short_answer' => 'shortanswer',
         'text' => 'shortanswer', 'multiple_select' => 'checklist',
@@ -46,84 +53,496 @@ final class OfflineContentPublisher
         $this->root = storage_path('app/private/offline-content');
     }
 
-    /** Return the directory containing a current manifest and verified files. */
+    /** Time a web request may spend building before it hands back to the page. */
+    public const STEP_SECONDS = 20.0;
+
+    private const PHASES = [
+        // phase => [label shown to admins, share of the progress bar]
+        'schema' => ['Preparing', 1],
+        'copy' => ['Copying lessons and questions', 24],
+        'prune' => ['Removing unpublished content', 2],
+        'clean' => ['Tidying lesson text', 14],
+        'questions' => ['Preparing questions', 4],
+        'verify' => ['Checking for private data', 2],
+        'collect' => ['Listing pictures, videos and labs', 2],
+        'hash' => ['Fingerprinting pictures and videos', 47],
+        'compress' => ['Compressing the lesson database', 3],
+        'publish' => ['Publishing', 1],
+    ];
+
+    private const COPY_ROWS = 500;
+
+    /** Lesson texts can embed megabytes of pictures each, so fewer at a time. */
+    private const HEAVY_TABLES = ['texts' => 40, 'media' => 200, 'questions' => 200];
+    private const CLEAN_ROWS = 40;
+
+    /** Columns that may name a picture, video or document. */
+    private const MEDIA_COLUMNS = [
+        'media' => ['media_url', 'media_url_480p', 'media_description'],
+        'texts' => ['text_content', 'images', 'main_image', 'selections', 'practical_activity_tip'],
+        'questions' => ['question_text', 'options', 'correct_answer', 'words', 'answers', 'images', 'main_image', 'hint', 'selections'],
+        'assessments' => ['assessment_description'],
+        'lesson_phases' => ['tip'],
+    ];
+
+    private const HTML_COLUMNS = [
+        ['texts', 'text_id', 'text_content'], ['media', 'media_id', 'media_description'],
+        ['lesson_phases', 'lesson_phase_id', 'tip'], ['questions', 'question_id', 'question_text'],
+    ];
+
+    /**
+     * Builds the package to the end in this process: for the queue worker and
+     * the artisan command, which have no time limit.
+     */
     public function currentDirectory(): string
+    {
+        do {
+            $progress = $this->step(60.0);
+            if ($progress['busy']) sleep(2);
+        } while (!$progress['finished']);
+
+        return $this->publishedDirectory()
+            ?? throw new RuntimeException('The offline package was built but could not be found.');
+    }
+
+    /**
+     * Does up to $seconds of building, saves where it got to, and returns the
+     * progress. Call it again until `finished`. Safe to stop at any point:
+     * a later call carries on, in this request or another.
+     */
+    public function step(float $seconds = self::STEP_SECONDS): array
     {
         if (!extension_loaded('pdo_sqlite')) {
             throw new RuntimeException('The server needs PHP pdo_sqlite to publish offline lessons.');
         }
-
-        if (!is_dir($this->root) && !mkdir($this->root, 0775, true) && !is_dir($this->root)) {
-            throw new RuntimeException('Could not create the private offline-content folder.');
-        }
+        $this->ensureRoot();
         $lock = fopen($this->root.'/.build.lock', 'c');
-        if (!$lock || !flock($lock, LOCK_EX)) {
-            throw new RuntimeException('Could not lock the offline-content publisher.');
+        if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) {
+            if ($lock) fclose($lock);
+            // Another request is building right now.
+            return ['busy' => true] + $this->progress();
         }
+        @set_time_limit((int) ceil($seconds) + 60);
 
         try {
-            $version = $this->fingerprint();
-            $directory = $this->root.'/'.$version;
-            if (is_file($directory.'/manifest.json')) {
-                return $directory;
+            $state = $this->loadState() ?? $this->startBuild();
+            $this->loadHashCache();
+            $deadline = microtime(true) + $seconds;
+            // Always make some progress, however small the time allowed.
+            $first = true;
+            while ($state['phase'] !== 'done' && ($first || microtime(true) < $deadline)) {
+                $first = false;
+                $state = $this->runUnit($state);
+                $this->saveState($state);
             }
+            $this->saveHashCache();
 
-            $temporary = $this->root.'/.building-'.bin2hex(random_bytes(8));
-            mkdir($temporary, 0775, true);
-            try {
-                $this->buildDatabase($temporary.'/content.db');
-                $files = $this->collectFiles($temporary);
-                $manifest = [
-                    'format_version' => 1,
-                    'version' => $version,
-                    'database' => [
-                        'path' => 'files/'.$version.'/content.db',
-                        'size' => filesize($temporary.'/content.db'),
-                        'sha256' => hash_file('sha256', $temporary.'/content.db'),
-                    ],
-                    'files' => array_map(fn ($file) => [
-                        ...$file,
-                        'url' => 'files/'.$version.'/'.$file['path'],
-                    ], $files),
-                ];
-                file_put_contents($temporary.'/files.json', json_encode(
-                    $this->fileMap,
-                    JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR
-                ));
-                file_put_contents($temporary.'/manifest.json', json_encode(
-                    $manifest,
-                    JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR
-                ));
-
-                // If content changed while the snapshot was being made, never publish
-                // a version label that describes a different database state.
-                if ($version !== $this->fingerprint()) {
-                    throw new RuntimeException('Content changed during export. Please retry.');
-                }
-                if (!rename($temporary, $directory)) {
-                    throw new RuntimeException('Could not publish the offline content snapshot.');
-                }
-                file_put_contents($this->root.'/file-hashes.json', json_encode(
-                    $this->fileHashCache,
-                    JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR
-                ));
-                $this->pruneOldBundles($directory);
-                return $directory;
-            } catch (\Throwable $error) {
-                $this->removeTree($temporary);
-                throw $error;
-            }
+            return ['busy' => false] + $this->progress($state);
+        } catch (\Throwable $error) {
+            $this->discardBuild();
+            throw $error;
         } finally {
             flock($lock, LOCK_UN);
             fclose($lock);
         }
     }
 
+    /** Where the build is up to, for the admin page. */
+    public function progress(?array $state = null): array
+    {
+        $state ??= $this->loadState();
+        if (!$state) {
+            return ['busy' => false, 'finished' => false, 'started' => false,
+                'phase' => null, 'label' => null, 'percent' => 0, 'detail' => null];
+        }
+        if ($state['phase'] === 'done') {
+            return ['busy' => false, 'finished' => true, 'started' => true, 'phase' => 'done',
+                'label' => 'Ready for offline downloads', 'percent' => 100, 'detail' => null,
+                'version' => $state['version'], 'file_count' => $state['file_count'] ?? 0,
+                'database_bytes' => $state['database_bytes'] ?? 0];
+        }
+
+        $done = 0;
+        foreach (self::PHASES as $phase => [, $weight]) {
+            if ($phase === $state['phase']) break;
+            $done += $weight;
+        }
+        [$label, $weight] = self::PHASES[$state['phase']];
+        $within = match ($state['phase']) {
+            'copy' => ($state['table'] ?? 0) / count(self::TABLES),
+            'clean' => ($state['column'] ?? 0) / count(self::HTML_COLUMNS),
+            'hash' => ($state['total'] ?? 0) > 0 ? ($state['hashed'] ?? 0) / $state['total'] : 0,
+            default => 0,
+        };
+        $detail = match ($state['phase']) {
+            'copy' => self::TABLES[$state['table']] ?? null,
+            'hash' => ($state['hashed'] ?? 0).' of '.($state['total'] ?? 0).' files',
+            default => null,
+        };
+
+        return ['busy' => false, 'finished' => false, 'started' => true, 'phase' => $state['phase'],
+            'label' => $label, 'percent' => (int) floor($done + $weight * $within), 'detail' => $detail];
+    }
+
+    /** Throws away a half-finished build. Fingerprints already worked out are kept. */
+    public function discardBuild(): void
+    {
+        $this->sqliteConnection = null; // release the file before deleting it
+        $state = $this->loadState();
+        if ($state && isset($state['temp']) && $state['phase'] !== 'done') {
+            $this->removeTree($this->root.'/'.$state['temp']);
+        }
+        @unlink($this->statePath());
+    }
+
+    private function startBuild(): array
+    {
+        $version = $this->fingerprint();
+        if (is_file($this->root.'/'.$version.'/manifest.json')) {
+            // Nothing changed since the last build: republish it.
+            $this->writePointer($version);
+            $manifest = json_decode((string) file_get_contents($this->root.'/'.$version.'/manifest.json'), true);
+
+            return ['version' => $version, 'phase' => 'done',
+                'file_count' => count($manifest['files'] ?? []),
+                'database_bytes' => $manifest['database']['size'] ?? 0];
+        }
+        $temp = '.building-'.bin2hex(random_bytes(8));
+        mkdir($this->root.'/'.$temp, 0775, true);
+
+        return ['version' => $version, 'temp' => $temp, 'phase' => 'schema'];
+    }
+
+    private function runUnit(array $state): array
+    {
+        $dir = $this->root.'/'.($state['temp'] ?? '');
+
+        switch ($state['phase']) {
+            case 'schema':
+                $schemaPath = database_path('offline_schema.sql');
+                if (!is_file($schemaPath)) {
+                    throw new RuntimeException('The offline SQLite schema has not been installed.');
+                }
+                @unlink($dir.'/content.db');
+                $db = $this->sqlite($dir);
+                $db->exec(file_get_contents($schemaPath));
+
+                return [...$state, 'phase' => 'copy', 'table' => 0, 'after' => null];
+
+            case 'copy':
+                $table = self::TABLES[$state['table']];
+                $last = $this->copyRows($this->sqlite($dir), $table, $state['after']);
+                if ($last !== null) return [...$state, 'after' => $last];
+                $next = $state['table'] + 1;
+
+                return $next < count(self::TABLES)
+                    ? [...$state, 'table' => $next, 'after' => null]
+                    : [...$state, 'phase' => 'prune'];
+
+            case 'prune':
+                $db = $this->sqlite($dir);
+                foreach ($this->pruneQueries() as $query) $db->exec($query);
+                $db->exec("UPDATE media SET media_url = 'mediafiles/' || media_url WHERE media_url <> '' AND instr(media_url, '/') = 0");
+                $db->exec("UPDATE media SET media_url_480p = 'mediafiles/' || media_url_480p WHERE media_url_480p <> '' AND instr(media_url_480p, '/') = 0");
+                $db->exec("UPDATE media SET media_url = media_url_480p WHERE media_type LIKE 'video/%' AND media_url_480p <> ''");
+
+                return [...$state, 'phase' => 'clean', 'column' => 0, 'after' => 0];
+
+            case 'clean':
+                [$table, $key, $column] = self::HTML_COLUMNS[$state['column']];
+                $db = $this->sqlite($dir);
+                $select = $db->prepare("SELECT `$key`, `$column` FROM `$table` WHERE `$key` > ? AND `$column` LIKE '%<%' ORDER BY `$key` LIMIT ".self::CLEAN_ROWS);
+                $select->execute([$state['after']]);
+                $rows = $select->fetchAll(PDO::FETCH_NUM);
+                $update = $db->prepare("UPDATE `$table` SET `$column` = ? WHERE `$key` = ?");
+                $db->beginTransaction();
+                foreach ($rows as [$id, $html]) $update->execute([$this->cleanHtml($html), $id]);
+                $db->commit();
+                if (count($rows) === self::CLEAN_ROWS) return [...$state, 'after' => end($rows)[0]];
+                $next = $state['column'] + 1;
+
+                return $next < count(self::HTML_COLUMNS)
+                    ? [...$state, 'column' => $next, 'after' => 0]
+                    : [...$state, 'phase' => 'questions', 'after' => 0];
+
+            case 'questions':
+                $last = $this->normalizeQuestions($this->sqlite($dir), $state['after']);
+
+                return $last === null
+                    ? [...$state, 'phase' => 'verify']
+                    : [...$state, 'after' => $last];
+
+            case 'verify':
+                $db = $this->sqlite($dir);
+                foreach (['users', 'answers', 'lesson_progress'] as $private) {
+                    if ((int) $db->query("SELECT COUNT(*) FROM `$private`")->fetchColumn() !== 0) {
+                        throw new RuntimeException('Private learner records appeared in the offline database.');
+                    }
+                }
+                $db->exec('PRAGMA optimize');
+                $db->exec('VACUUM');
+
+                return [...$state, 'phase' => 'collect'];
+
+            case 'collect':
+                $files = $this->collectFiles($dir);
+                file_put_contents($dir.'/files.pending.json', json_encode($files, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
+                file_put_contents($dir.'/files.hashed.jsonl', '');
+
+                return [...$state, 'phase' => 'hash', 'hashed' => 0, 'total' => count($files)];
+
+            case 'hash':
+                if ($state['hashed'] >= $state['total']) return [...$state, 'phase' => 'compress'];
+                $pending = $this->pendingFiles($dir);
+                $file = $pending[$state['hashed']];
+                $target = $dir.'/'.str_replace('/', DIRECTORY_SEPARATOR, $file['path']);
+                $targetDirectory = dirname($target);
+                if (!is_dir($targetDirectory) && !mkdir($targetDirectory, 0775, true) && !is_dir($targetDirectory)) {
+                    throw new RuntimeException('Could not create an offline media folder.');
+                }
+                if (!copy($file['source'], $target)) {
+                    throw new RuntimeException('Could not copy an offline media file.');
+                }
+                file_put_contents($dir.'/files.hashed.jsonl', json_encode([
+                    'path' => $file['path'],
+                    'size' => filesize($target),
+                    'sha256' => hash_file('sha256', $target),
+                ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)."\n", FILE_APPEND | LOCK_EX);
+
+                return [...$state, 'hashed' => $state['hashed'] + 1];
+
+            case 'compress':
+                $this->sqliteConnection = null;
+                $this->gzip($dir.'/content.db', $dir.'/content.db.gz');
+
+                return [...$state, 'phase' => 'publish'];
+
+            case 'publish':
+                return $this->publish($state, $dir);
+        }
+
+        throw new RuntimeException('Unknown build step: '.$state['phase']);
+    }
+
+    private function publish(array $state, string $dir): array
+    {
+        $version = $state['version'];
+        $files = [];
+        $map = [];
+        foreach (file($dir.'/files.hashed.jsonl', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] as $line) {
+            $file = json_decode($line, true, 512, JSON_THROW_ON_ERROR);
+            if (isset($map[$file['path']])) continue; // a step was retried after writing its line
+            $map[$file['path']] = $file['path'];
+            $files[] = ['path' => $file['path'], 'size' => $file['size'], 'sha256' => $file['sha256'],
+                'url' => 'files/'.$version.'/'.$file['path']];
+        }
+        usort($files, fn ($a, $b) => strcmp($a['path'], $b['path']));
+
+        $manifest = [
+            'format_version' => 1,
+            'version' => $version,
+            'database' => [
+                'path' => 'files/'.$version.'/content.db',
+                'size' => filesize($dir.'/content.db'),
+                'sha256' => hash_file('sha256', $dir.'/content.db'),
+            ],
+            // Smaller to download; apps that know it use it and check the result
+            // against `database`.
+            'database_gzip' => [
+                'path' => 'files/'.$version.'/content.db.gz',
+                'size' => filesize($dir.'/content.db.gz'),
+                'sha256' => hash_file('sha256', $dir.'/content.db.gz'),
+            ],
+            'files' => $files,
+        ];
+        file_put_contents($dir.'/files.json', json_encode($map, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
+        file_put_contents($dir.'/manifest.json', json_encode($manifest, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
+        @unlink($dir.'/files.pending.json');
+        @unlink($dir.'/files.hashed.jsonl');
+
+        $directory = $this->root.'/'.$version;
+        if (is_dir($directory)) {
+            $this->removeTree($dir); // the same version was published meanwhile
+        } elseif (!rename($dir, $directory)) {
+            throw new RuntimeException('Could not publish the offline content package.');
+        }
+        $this->writePointer($version);
+        $this->pruneOldBundles($directory);
+
+        return ['version' => $version, 'phase' => 'done', 'file_count' => count($files),
+            'database_bytes' => $manifest['database']['size']];
+    }
+
+    /** Copies the next rows of $table after key $after. Returns the last key, or null when the table is done. */
+    private function copyRows(PDO $db, string $table, mixed $after): mixed
+    {
+        $sqliteColumns = array_column($db->query('PRAGMA table_info(`'.$table.'`)')->fetchAll(PDO::FETCH_ASSOC), 'name');
+        $sourceColumns = Schema::getColumnListing($table);
+        $columns = array_values(array_intersect($sqliteColumns, $sourceColumns));
+        if (!$columns) return null;
+        $key = self::KEYS[$table];
+
+        $batch = self::HEAVY_TABLES[$table] ?? self::COPY_ROWS;
+        $query = DB::table($table)->select($columns)->orderBy($key)->limit($batch);
+        if ($after !== null) $query->where($key, '>', $after);
+        if (in_array('deleted_at', $sourceColumns, true)) $query->whereNull('deleted_at');
+        if ($table === 'lessons') $query->where('status', 3);
+        $rows = $query->get();
+
+        $quoted = implode(',', array_map(fn ($column) => '`'.$column.'`', $columns));
+        $marks = implode(',', array_fill(0, count($columns), '?'));
+        // OR REPLACE: a step cut off after inserting but before saving its place is simply redone.
+        $insert = $db->prepare("INSERT OR REPLACE INTO `$table` ($quoted) VALUES ($marks)");
+        $db->beginTransaction();
+        foreach ($rows as $row) {
+            $insert->execute(array_map(
+                fn ($column) => $column === 'user_id' && in_array($table, ['lessons', 'texts', 'media', 'assessments'], true)
+                    ? 0 : $row->$column,
+                $columns
+            ));
+        }
+        $db->commit();
+
+        return $rows->count() === $batch ? $rows->last()->$key : null;
+    }
+
+    private ?PDO $sqliteConnection = null;
+    private ?string $sqlitePath = null;
+
+    private function sqlite(string $dir): PDO
+    {
+        $path = $dir.'/content.db';
+        if ($this->sqliteConnection && $this->sqlitePath === $path) return $this->sqliteConnection;
+        $db = new PDO('sqlite:'.$path);
+        $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $db->exec('PRAGMA journal_mode=DELETE');
+        $this->sqlitePath = $path;
+
+        return $this->sqliteConnection = $db;
+    }
+
+    private function gzip(string $source, string $target): void
+    {
+        $in = fopen($source, 'rb');
+        $out = gzopen($target, 'wb9');
+        if (!$in || !$out) throw new RuntimeException('Could not compress the lesson database.');
+        while (!feof($in)) gzwrite($out, fread($in, 1 << 20));
+        fclose($in);
+        gzclose($out);
+    }
+
+    private function pendingFiles(string $dir): array
+    {
+        static $cache = [];
+
+        return $cache[$dir] ??= json_decode((string) file_get_contents($dir.'/files.pending.json'), true, 512, JSON_THROW_ON_ERROR);
+    }
+
+    private function fileHash(string $source): string
+    {
+        $key = realpath($source) ?: $source;
+        $metadata = ['size' => filesize($source), 'mtime' => filemtime($source)];
+        $cached = $this->fileHashCache[$key] ?? null;
+        if (is_array($cached) && $cached['size'] === $metadata['size'] && $cached['mtime'] === $metadata['mtime']) {
+            return $cached['sha256'];
+        }
+        $hash = hash_file('sha256', $source);
+        $this->fileHashCache[$key] = $metadata + ['sha256' => $hash];
+
+        return $hash;
+    }
+
+    private function loadHashCache(): void
+    {
+        $path = $this->root.'/file-hashes.json';
+        $cache = is_file($path) ? json_decode((string) file_get_contents($path), true) : null;
+        $this->fileHashCache = is_array($cache) ? $cache : [];
+    }
+
+    private function saveHashCache(): void
+    {
+        $path = $this->root.'/file-hashes.json';
+        file_put_contents($path.'.tmp', json_encode($this->fileHashCache, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
+        rename($path.'.tmp', $path);
+    }
+
+    private function statePath(): string
+    {
+        return $this->root.'/build-state.json';
+    }
+
+    private function loadState(): ?array
+    {
+        $path = $this->statePath();
+        if (!is_file($path)) return null;
+        $state = json_decode((string) file_get_contents($path), true);
+
+        return is_array($state) && isset($state['phase'], $state['version']) ? $state : null;
+    }
+
+    private function saveState(array $state): void
+    {
+        // Write then rename, so a request killed mid-write never leaves half a file.
+        file_put_contents($this->statePath().'.tmp', json_encode($state, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
+        rename($this->statePath().'.tmp', $this->statePath());
+    }
+
+    /** A finished build's state is cleared so the next "Build now" starts fresh. */
+    public function clearFinishedBuild(): void
+    {
+        if (($this->loadState()['phase'] ?? null) === 'done') @unlink($this->statePath());
+    }
+
+    private function writePointer(string $version): void
+    {
+        $pointer = json_encode(['version' => $version, 'published_at' => now()->toIso8601String()],
+            JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        if (file_put_contents($this->root.'/current-version.json', $pointer, LOCK_EX) === false) {
+            throw new RuntimeException('Could not update the current offline content version.');
+        }
+    }
+
+    private function ensureRoot(): void
+    {
+        if (!is_dir($this->root) && !mkdir($this->root, 0775, true) && !is_dir($this->root)) {
+            throw new RuntimeException('Could not create the private offline-content folder.');
+        }
+    }
+
+
+    /** Return the last completed snapshot without building one in a web request. */
+    public function publishedDirectory(): ?string
+    {
+        if (!is_dir($this->root)) return null;
+
+        $pointerPath = $this->root.'/current-version.json';
+        if (is_file($pointerPath)) {
+            $pointer = json_decode((string) file_get_contents($pointerPath), true);
+            $directory = is_array($pointer) && is_string($pointer['version'] ?? null)
+                ? $this->directoryForVersion($pointer['version'])
+                : null;
+            if ($directory) return $directory;
+        }
+
+        // Backward compatibility with bundles created before the pointer file existed.
+        $manifests = glob($this->root.'/*/manifest.json') ?: [];
+        usort($manifests, fn ($a, $b) => filemtime($b) <=> filemtime($a));
+        foreach ($manifests as $manifestPath) {
+            $manifest = json_decode((string) file_get_contents($manifestPath), true);
+            $directory = is_array($manifest) && is_string($manifest['version'] ?? null)
+                ? $this->directoryForVersion($manifest['version'])
+                : null;
+            if ($directory) return $directory;
+        }
+
+        return null;
+    }
+
     /** Route keys map only to files referenced by the exported content. */
     public function resolveFile(string $directory, string $routePath): ?string
     {
-        if ($routePath === 'content.db') {
-            return is_file($directory.'/content.db') ? $directory.'/content.db' : null;
+        if ($routePath === 'content.db' || $routePath === 'content.db.gz') {
+            return is_file($directory.'/'.$routePath) ? $directory.'/'.$routePath : null;
         }
         if (str_contains($routePath, '\\') || str_contains($routePath, '..')) {
             return null;
@@ -131,8 +550,13 @@ final class OfflineContentPublisher
         $mapPath = $directory.'/files.json';
         if (!is_file($mapPath)) return null;
         $map = json_decode(file_get_contents($mapPath), true);
-        $file = is_array($map) ? ($map[$routePath] ?? null) : null;
-        return is_string($file) && is_file($file) ? $file : null;
+        $mapped = is_array($map) ? ($map[$routePath] ?? null) : null;
+        if (!is_string($mapped)) return null;
+        // New bundles map to immutable files inside their versioned directory.
+        // Keep serving absolute paths from pre-snapshot bundles during rollout.
+        $file = str_starts_with($mapped, DIRECTORY_SEPARATOR) ? $mapped : $directory.'/'.$mapped;
+
+        return is_file($file) ? $file : null;
     }
 
     public function directoryForVersion(string $version): ?string
@@ -142,16 +566,38 @@ final class OfflineContentPublisher
         return is_file($directory.'/manifest.json') ? $directory : null;
     }
 
-    private array $fileMap = [];
-
     private function fingerprint(): string
     {
-        $state = [];
+        $state = ['bundle_revision' => self::BUNDLE_REVISION];
         foreach (self::TABLES as $table) {
             $state[$table] = DB::table($table)
                 ->selectRaw('COUNT(*) AS row_count, MAX(updated_at) AS newest')
                 ->first();
         }
+        // Media paths are referenced by the exported lesson database. Include
+        // their file metadata so replacing a file at the same URL creates a
+        // new immutable bundle version.
+        $mediaFiles = [];
+        $mediaRoots = [
+            'storage/uploads' => storage_path('app/public/uploads'),
+            'storage/practicalactivities' => storage_path('app/public/practicalactivities'),
+            'storage/mediafiles' => storage_path('app/public/mediafiles'),
+            'public/uploads' => public_path('uploads'),
+            'public/mediafiles' => public_path('mediafiles'),
+            'public-storage/uploads' => public_path('storage/uploads'),
+            'public-storage/mediafiles' => public_path('storage/mediafiles'),
+        ];
+        foreach ($mediaRoots as $label => $root) {
+            if (!is_dir($root)) continue;
+            $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS));
+            foreach ($iterator as $file) {
+                if (!$file->isFile()) continue;
+                $relative = str_replace(DIRECTORY_SEPARATOR, '/', substr($file->getPathname(), strlen($root) + 1));
+                $mediaFiles[$label.'/'.$relative] = [$file->getSize(), $file->getMTime()];
+            }
+        }
+        ksort($mediaFiles);
+        $state['media_files'] = $mediaFiles;
         $labsRoot = public_path('offline-content/labs');
         if (is_dir($labsRoot)) {
             $labFiles = [];
@@ -165,62 +611,7 @@ final class OfflineContentPublisher
         return hash('sha256', json_encode($state, JSON_THROW_ON_ERROR));
     }
 
-    private function buildDatabase(string $path): void
-    {
-        $schemaPath = database_path('offline_schema.sql');
-        if (!is_file($schemaPath)) {
-            throw new RuntimeException('The offline SQLite schema has not been installed.');
-        }
-        $sqlite = new PDO('sqlite:'.$path);
-        $sqlite->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-        $sqlite->exec(file_get_contents($schemaPath));
-        $sqlite->exec('PRAGMA journal_mode=DELETE');
 
-        foreach (self::TABLES as $table) {
-            $sqliteColumns = array_column($sqlite->query('PRAGMA table_info(`'.$table.'`)')->fetchAll(PDO::FETCH_ASSOC), 'name');
-            $sourceColumns = Schema::getColumnListing($table);
-            $columns = array_values(array_intersect($sqliteColumns, $sourceColumns));
-            if (!$columns) continue;
-            $quoted = implode(',', array_map(fn ($column) => '`'.$column.'`', $columns));
-            $marks = implode(',', array_fill(0, count($columns), '?'));
-            $insert = $sqlite->prepare("INSERT INTO `$table` ($quoted) VALUES ($marks)");
-            $key = self::KEYS[$table];
-            $query = DB::table($table);
-            if (in_array('deleted_at', $sourceColumns, true)) $query->whereNull('deleted_at');
-            if ($table === 'lessons') $query->where('status', 3);
-            $query->select($columns)->chunkById(500, function ($rows) use ($table, $columns, $insert, $sqlite) {
-                $sqlite->beginTransaction();
-                foreach ($rows as $row) {
-                    $values = [];
-                    foreach ($columns as $column) {
-                        $value = $row->$column;
-                        if ($column === 'user_id' && in_array($table, ['lessons', 'texts', 'media', 'assessments'], true)) {
-                            $value = 0;
-                        }
-                        $values[] = $value;
-                    }
-                    $insert->execute($values);
-                }
-                $sqlite->commit();
-            }, $key);
-        }
-
-        foreach ($this->pruneQueries() as $query) $sqlite->exec($query);
-        $sqlite->exec("UPDATE media SET media_url = 'mediafiles/' || media_url WHERE media_url <> '' AND instr(media_url, '/') = 0");
-        $sqlite->exec("UPDATE media SET media_url_480p = 'mediafiles/' || media_url_480p WHERE media_url_480p <> '' AND instr(media_url_480p, '/') = 0");
-        $sqlite->exec("UPDATE media SET media_url = media_url_480p WHERE media_type LIKE 'video/%' AND media_url_480p <> ''");
-
-        $this->cleanHtmlColumns($sqlite);
-        $this->normalizeQuestions($sqlite);
-        foreach (['users', 'answers', 'lesson_progress'] as $privateTable) {
-            if ((int)$sqlite->query("SELECT COUNT(*) FROM `$privateTable`")->fetchColumn() !== 0) {
-                throw new RuntimeException('Private learner records appeared in the offline database.');
-            }
-        }
-        $sqlite->exec('PRAGMA optimize');
-        $sqlite->exec('VACUUM');
-        $sqlite = null;
-    }
 
     private function pruneQueries(): array
     {
@@ -246,27 +637,20 @@ final class OfflineContentPublisher
         ]);
     }
 
-    private function cleanHtmlColumns(PDO $db): void
-    {
-        foreach ([
-            ['texts', 'text_id', 'text_content'], ['media', 'media_id', 'media_description'],
-            ['lesson_phases', 'lesson_phase_id', 'tip'], ['questions', 'question_id', 'question_text'],
-        ] as [$table, $key, $column]) {
-            $select = $db->query("SELECT `$key`, `$column` FROM `$table` WHERE `$column` LIKE '%<%'");
-            $update = $db->prepare("UPDATE `$table` SET `$column` = ? WHERE `$key` = ?");
-            while ($row = $select->fetch(PDO::FETCH_NUM)) $update->execute([$this->cleanHtml($row[1]), $row[0]]);
-        }
-    }
 
-    private function normalizeQuestions(PDO $db): void
+
+    /** Normalises the next questions after $after. Returns the last id, or null when done. */
+    private function normalizeQuestions(PDO $db, int $after): ?int
     {
-        $rows = $db->query('SELECT question_id, question_type, options, correct_answer, words, answers FROM questions')->fetchAll(PDO::FETCH_ASSOC);
+        $select = $db->prepare('SELECT question_id, question_type, options, correct_answer, words, answers FROM questions WHERE question_id > ? ORDER BY question_id LIMIT 200');
+        $select->execute([$after]);
+        $rows = $select->fetchAll(PDO::FETCH_ASSOC);
         $update = $db->prepare('UPDATE questions SET question_type=?, options=?, correct_answer=?, words=?, answers=? WHERE question_id=?');
+        $db->beginTransaction();
         foreach ($rows as $row) {
             $type = self::QUESTION_ALIASES[$row['question_type']] ?? $row['question_type'];
             $correct = $row['correct_answer'];
-            if (in_array($type, ['checklist', 'fillintheblanksnew'], true)
-                || ($type === 'shortanswer' && is_string($correct) && str_starts_with($correct, '['))) {
+            if (in_array($type, ['checklist', 'fillintheblanksnew'], true) || ($type === 'shortanswer' && is_string($correct) && str_starts_with($correct, '['))) {
                 $correct = $this->jsonList($correct);
             } elseif (is_string($correct) && str_starts_with($correct, '[')) {
                 $decoded = json_decode($correct, true);
@@ -278,6 +662,9 @@ final class OfflineContentPublisher
                 $this->jsonList($row['words']), $this->jsonList($row['answers']), $row['question_id'],
             ]);
         }
+        $db->commit();
+
+        return count($rows) === 200 ? (int) end($rows)['question_id'] : null;
     }
 
     private function jsonList(?string $value): ?string
@@ -339,79 +726,99 @@ final class OfflineContentPublisher
         return trim($output);
     }
 
+    /**
+     * Every picture, video and lab file the built database needs. Reading the
+     * built database, not the live one, lists only published content.
+     */
     private function collectFiles(string $directory): array
     {
-        $this->fileMap = [];
-        $cachePath = $this->root.'/file-hashes.json';
-        $cache = is_file($cachePath) ? json_decode(file_get_contents($cachePath), true) : [];
-        $this->fileHashCache = is_array($cache) ? $cache : [];
+        $db = $this->sqlite($directory);
+        // Activity fields are paths on the uploads disk, often without an
+        // uploads/ prefix. Preserve the authored chips as well as the background.
+        foreach (['texts' => 'text_id', 'questions' => 'question_id'] as $table => $key) {
+            $rows = $db->query("SELECT `$key`, main_image, images FROM `$table`")->fetchAll(PDO::FETCH_ASSOC);
+            foreach ($rows as $row) {
+                foreach (['main_image', 'images'] as $column) {
+                    $raw = trim((string) ($row[$column] ?? ''));
+                    if ($raw === '' || str_starts_with($raw, 'data:')) continue;
+                    $decoded = json_decode($raw, true);
+                    if (is_string($decoded)) $decoded = json_decode($decoded, true);
+                    if ($column === 'images' && is_array($decoded)) continue;
+                    $path = rawurldecode(parse_url($raw, PHP_URL_PATH) ?: $raw);
+                    $path = preg_replace('~^/?storage/~', '', ltrim($path, '/'));
+                    if (str_contains($path, '..') || str_contains($path, '\\')) {
+                        throw new RuntimeException('Unsafe activity resource path.');
+                    }
+                    $candidates = str_starts_with($path, 'uploads/') || str_starts_with($path, 'mediafiles/')
+                        ? [$path] : ['uploads/'.$path, $path];
+                    $source = null;
+                    foreach ($candidates as $relative) {
+                        $source = $this->resolveMedia($relative);
+                        if ($source) break;
+                    }
+                    if (!$source) throw new RuntimeException("Missing activity resource: $table {$row[$key]} $column $raw");
+                    if ($column === 'images') {
+                        $chips = json_decode(file_get_contents($source), true, 512, JSON_THROW_ON_ERROR);
+                        if (is_string($chips)) $chips = json_decode($chips, true, 512, JSON_THROW_ON_ERROR);
+                        if (!is_array($chips)) throw new RuntimeException('Invalid saved activity pieces: '.$raw);
+                        $value = json_encode($chips, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+                    } else {
+                        // Canonical storage URL maps to media/<relative> on desktop.
+                        $relative = str_starts_with($relative, 'uploads/') || str_starts_with($relative, 'mediafiles/') ? $relative : 'uploads/'.$relative;
+                        $value = 'https://elearningzambia.com/storage/'.$relative;
+                    }
+                    $update = $db->prepare("UPDATE `$table` SET `$column` = ? WHERE `$key` = ?");
+                    $update->execute([$value, $row[$key]]);
+                }
+            }
+        }
         $references = [];
-        foreach ([
-            'media' => ['media_url', 'media_url_480p', 'media_description'],
-            'texts' => ['text_content', 'images', 'main_image', 'selections', 'practical_activity_tip'],
-            'questions' => ['question_text', 'options', 'correct_answer', 'words', 'answers', 'images', 'main_image'],
-        ] as $table => $columns) {
-            $available = array_intersect($columns, Schema::getColumnListing($table));
+        foreach (self::MEDIA_COLUMNS as $table => $columns) {
+            $available = array_intersect($columns, array_column($db->query('PRAGMA table_info(`'.$table.'`)')->fetchAll(PDO::FETCH_ASSOC), 'name'));
             if (!$available) continue;
-            $query = DB::table($table)->select($available);
-            if (in_array('deleted_at', Schema::getColumnListing($table), true)) $query->whereNull('deleted_at');
-            foreach ($query->cursor() as $row) {
-                foreach ($available as $column) {
-                    $value = (string)($row->$column ?? '');
-                    if (preg_match_all('~(?:https?://[^/]+)?/storage/((?:uploads|mediafiles)/[^"\'\s<>?#]+)|\b((?:uploads|mediafiles)/[^"\'\s<>?#]+)~i', html_entity_decode($value), $matches, PREG_SET_ORDER)) {
-                        foreach ($matches as $match) $references[] = rawurldecode($match[1] ?: $match[2]);
+            $select = $db->query('SELECT '.implode(',', array_map(fn ($c) => "`$c`", $available)).' FROM `'.$table.'`');
+            while ($row = $select->fetch(PDO::FETCH_NUM)) {
+                foreach ($row as $value) {
+                    // JSON fields escape their slashes.
+                    $value = str_replace('\/', '/', html_entity_decode((string) $value));
+                    if (preg_match_all('~(?:https?://[^/]+)?/storage/((?:uploads|mediafiles)/[^"\'\s<>?#\\\\]+)|\b((?:uploads|mediafiles)/[^"\'\s<>?#\\\\]+)~i', $value, $matches, PREG_SET_ORDER)) {
+                        foreach ($matches as $match) $references[rawurldecode($match[1] ?: $match[2])] = true;
                     }
                 }
             }
         }
+
         $files = [];
-        foreach (array_unique($references) as $relative) {
+        foreach (array_keys($references) as $relative) {
             if (str_contains($relative, '..') || str_contains($relative, '\\')) continue;
             $source = $this->resolveMedia($relative);
-            if (!$source) continue;
-            $path = 'media/'.$relative;
-            $metadata = ['size' => filesize($source), 'mtime' => filemtime($source)];
-            $cacheKey = realpath($source);
-            $cached = $this->fileHashCache[$cacheKey] ?? null;
-            $hash = is_array($cached) && $cached['size'] === $metadata['size'] && $cached['mtime'] === $metadata['mtime']
-                ? $cached['sha256']
-                : hash_file('sha256', $source);
-            $this->fileHashCache[$cacheKey] = $metadata + ['sha256' => $hash];
-            $files[] = [
-                'path' => $path,
-                'size' => filesize($source),
-                'sha256' => $hash,
-            ];
-            $this->fileMap[$path] = $source;
+            if (!$source) {
+                throw new RuntimeException('Published content references a missing media file: '.$relative.'. Restore it or update the lesson before publishing offline content.');
+            }
+            $files[] = ['path' => 'media/'.$relative, 'source' => $source];
         }
 
-        // A separately built labs bundle can be deployed here. It is optional
-        // until the web release includes the offline lab assets.
+        // A separately built labs bundle can be deployed here. It is optional.
         $labsRoot = public_path('offline-content/labs');
         if (is_dir($labsRoot)) {
             $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($labsRoot, \FilesystemIterator::SKIP_DOTS));
             foreach ($iterator as $file) {
                 if (!$file->isFile()) continue;
                 $relative = str_replace(DIRECTORY_SEPARATOR, '/', substr($file->getPathname(), strlen($labsRoot) + 1));
-                $path = 'labs/'.$relative;
-                $metadata = ['size' => $file->getSize(), 'mtime' => $file->getMTime()];
-                $cacheKey = realpath($file->getPathname());
-                $cached = $this->fileHashCache[$cacheKey] ?? null;
-                $hash = is_array($cached) && $cached['size'] === $metadata['size'] && $cached['mtime'] === $metadata['mtime']
-                    ? $cached['sha256']
-                    : hash_file('sha256', $file->getPathname());
-                $this->fileHashCache[$cacheKey] = $metadata + ['sha256' => $hash];
-                $files[] = ['path' => $path, 'size' => $file->getSize(), 'sha256' => $hash];
-                $this->fileMap[$path] = $file->getPathname();
+                $files[] = ['path' => 'labs/'.$relative, 'source' => $file->getPathname()];
             }
         }
         usort($files, fn ($a, $b) => strcmp($a['path'], $b['path']));
+
         return $files;
     }
 
     private function resolveMedia(string $relative): ?string
     {
-        $candidates = [storage_path('app/public/'.$relative), public_path($relative), public_path('storage/'.$relative)];
+        $candidates = str_starts_with($relative, 'uploads/')
+            ? [public_path($relative), storage_path('app/public/'.$relative), public_path('storage/'.$relative)]
+            : [storage_path('app/public/'.$relative), public_path($relative), public_path('storage/'.$relative)];
+        if (str_starts_with($relative, 'uploads/')) $candidates[] = storage_path('app/public/'.substr($relative, 8));
         $roots = [realpath(storage_path('app/public')), realpath(public_path())];
         foreach ($candidates as $candidate) {
             $real = realpath($candidate);

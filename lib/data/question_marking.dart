@@ -23,16 +23,29 @@ Mark markAnswer(Question q, Object? answer) {
   switch (q.type) {
     case 'fillintheblanksnew':
       final typed = answer is Map ? answer : const {};
-      return Mark(
-        q.blanks
-            .where(
-              (b) => _blankKey('${typed[b.id] ?? ''}') == _blankKey(b.word),
-            )
-            .length,
-        q.blanks.length,
-      );
+      final expected = q.blanks.map((b) => _blankKey(b.correct)).toList();
+      var earned = 0;
+      for (final blank in q.blanks) {
+        final value = _blankKey(
+          '${typed[blank.id] ?? typed['${blank.id}'] ?? ''}',
+        );
+        if (value.isEmpty) continue;
+        if (q.blanksAnyOrder) {
+          final index = expected.indexOf(value);
+          if (index >= 0) {
+            earned++;
+            expected.removeAt(index);
+          }
+        } else if (value == _blankKey(blank.correct)) {
+          earned++;
+        }
+      }
+      return Mark(earned, q.blanks.length);
     case 'checklist':
-      final correct = q.correctOptions.map(_key).toSet();
+      final correct = q.correctOptions
+          .map((a) => _key(_correctOption(q, a)))
+          .where((a) => a.isNotEmpty)
+          .toSet();
       final chosen = answer is Iterable
           ? answer.map((a) => _key('$a')).toSet()
           : const <String>{};
@@ -53,10 +66,11 @@ Mark markAnswer(Question q, Object? answer) {
       final placements = answer is Map ? answer : const {};
       var earned = 0;
       for (var i = 0; i < regions.length; i++) {
-        if (_integer(placements[i]) == i) earned++;
+        if (_integer(placements[i] ?? placements['$i']) == i) earned++;
       }
       return Mark(earned, regions.length);
-    default:
+    case 'multiplechoice':
+    case 'trueorfalse':
       final correct = q.correctAnswer;
       // A few questions were published without an answer and can't be marked.
       if (correct == null || _key(correct).isEmpty) return const Mark(0, 0);
@@ -65,15 +79,37 @@ Mark markAnswer(Question q, Object? answer) {
           ? _correctOption(q, correct)
           : correct;
       return Mark(_key(answer) == _key(expected) ? 1 : 0, 1);
+    default:
+      return const Mark(0, 0);
   }
 }
 
 bool isAnswered(Object? answer) => switch (answer) {
   String s => s.trim().isNotEmpty,
-  Map m => m.values.any((v) => '$v'.trim().isNotEmpty),
+  Map m => m.values.any((v) => v != null && '$v'.trim().isNotEmpty),
   Iterable i => i.isNotEmpty,
   _ => false,
 };
+
+bool isQuestionAnswered(Question q, Object? answer) {
+  if (q.type == 'fillintheblanksnew') {
+    return answer is Map &&
+        q.blanks.isNotEmpty &&
+        q.blanks.every(
+          (b) => '${answer[b.id] ?? answer['${b.id}'] ?? ''}'.trim().isNotEmpty,
+        );
+  }
+  if (q.type == 'draganddrop') {
+    final count = DragDropLayout.parse(q.selections).regions.length;
+    return answer is Map &&
+        count > 0 &&
+        List.generate(
+          count,
+          (i) => i,
+        ).every((i) => _integer(answer[i] ?? answer['$i']) != null);
+  }
+  return isAnswered(answer);
+}
 
 MarkedAnswer review(Question q, Object? answer) {
   final mark = markAnswer(q, answer);
@@ -115,7 +151,8 @@ String _describe(Question q, Object answer) {
 }
 
 String _describeCorrect(Question q) => switch (q.type) {
-  'fillintheblanksnew' => q.blanks.map((w) => w.word).join(', '),
+  'fillintheblanksnew' =>
+    q.blanks.map((w) => const HtmlEscape().convert(w.correct)).join(', '),
   'checklist' => q.correctOptions.join('<br>'),
   'trueorfalse' => _key(q.correctAnswer ?? '') == 'true' ? 'True' : 'False',
   'shortanswer' =>
@@ -138,10 +175,16 @@ String _correctOption(Question q, String correct) {
   final key = _key(correct);
   if (q.options.any((o) => _key(o) == key)) return correct;
   final lettered = RegExp(r'^[a-e]\s*[.)]\s*');
-  return q.options.firstWhere(
-    (o) => _key(o).replaceFirst(lettered, '') == key,
-    orElse: () => correct,
-  );
+  for (final option in q.options) {
+    if (_key(option).replaceFirst(lettered, '') == key) return option;
+  }
+  final index =
+      int.tryParse(key) ??
+      (RegExp(r'^[a-z]$').hasMatch(key) ? key.codeUnitAt(0) - 97 : null);
+  if (index != null && index >= 0 && index < q.options.length) {
+    return q.options[index];
+  }
+  return correct;
 }
 
 const _superscripts = {
@@ -159,13 +202,14 @@ String _key(String value) {
   final images = body
       .querySelectorAll('img')
       .map((i) => i.attributes['src'] ?? '');
-  return '${body.text} ${images.join(' ')}'
+  final text = body.text
       .split('')
       .map((c) => _superscripts[c] ?? c)
       .join()
       .replaceAll(RegExp(r'[\s ]+'), ' ')
       .trim()
       .toLowerCase();
+  return '$text ${images.join(' ')}'.trim();
 }
 
 /// Blanks are cut from a sentence, so "water." must accept "water".

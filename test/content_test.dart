@@ -77,7 +77,7 @@ void main() {
     final impossible = <String>[];
     for (final q in questions) {
       final Object? answer = switch (q.type) {
-        'fillintheblanksnew' => {for (final w in q.blanks) w.id: w.word},
+        'fillintheblanksnew' => {for (final w in q.blanks) w.id: w.correct},
         'checklist' => q.correctOptions.toSet(),
         // Must be reachable by clicking one of the options shown.
         'multiplechoice' =>

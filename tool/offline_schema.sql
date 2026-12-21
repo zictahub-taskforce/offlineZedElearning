@@ -207,6 +207,7 @@ CREATE TABLE `questions` (
   `images` TEXT DEFAULT NULL,
   `main_image` TEXT DEFAULT NULL,
   `question_order` INTEGER DEFAULT NULL,
+  `blanks_any_order` INTEGER NOT NULL DEFAULT 0,
   `words` TEXT DEFAULT NULL,
   `answers` TEXT DEFAULT NULL,
   `created_at` DATETIME DEFAULT NULL,

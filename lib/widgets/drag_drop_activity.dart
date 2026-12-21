@@ -1,4 +1,5 @@
 import 'dart:typed_data';
+import 'dart:convert';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -14,6 +15,7 @@ class DragDropActivity extends StatefulWidget {
     super.key,
     required this.image,
     required this.selections,
+    this.images,
     this.initialPlacements = const {},
     this.onChanged,
     this.showCheck = false,
@@ -22,6 +24,7 @@ class DragDropActivity extends StatefulWidget {
 
   final String image;
   final Object? selections;
+  final Object? images;
   final Map<int, int> initialPlacements;
   final ValueChanged<Map<int, int>>? onChanged;
   final bool showCheck;
@@ -32,7 +35,8 @@ class DragDropActivity extends StatefulWidget {
 }
 
 class _DragDropActivityState extends State<DragDropActivity> {
-  late final DragDropLayout _layout;
+  late DragDropLayout _layout;
+  int _loadGeneration = 0;
   late Map<int, int> _placements;
   List<Uint8List?> _pieces = const [];
   bool _checked = false;
@@ -52,7 +56,13 @@ class _DragDropActivityState extends State<DragDropActivity> {
   void didUpdateWidget(covariant DragDropActivity oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.selections != widget.selections ||
+        oldWidget.image != widget.image ||
+        oldWidget.images != widget.images ||
         oldWidget.defaultCanvasHeight != widget.defaultCanvasHeight) {
+      _layout = DragDropLayout.parse(
+        widget.selections,
+        defaultHeight: widget.defaultCanvasHeight,
+      );
       setState(() {
         _placements = Map.of(widget.initialPlacements);
         _checked = false;
@@ -71,6 +81,35 @@ class _DragDropActivityState extends State<DragDropActivity> {
   }
 
   Future<void> _preparePieces() async {
+    final generation = ++_loadGeneration;
+    var stored = widget.images;
+    try {
+      if (stored is String && !stored.trimLeft().startsWith('[')) {
+        final saved = LocalMedia.find(stored);
+        if (saved != null) stored = await saved.readAsString();
+      }
+      for (var i = 0; i < 2 && stored is String; i++) {
+        stored = jsonDecode(stored);
+      }
+      if (stored is List &&
+          stored.length == _layout.regions.length &&
+          stored.isNotEmpty) {
+        final pieces = stored.map((item) {
+          final value = item as String;
+          return base64Decode(
+            value.startsWith('data:')
+                ? value.substring(value.indexOf(',') + 1)
+                : value,
+          );
+        }).toList();
+        if (mounted && generation == _loadGeneration) {
+          setState(() => _pieces = pieces);
+        }
+        return;
+      }
+    } on Object {
+      /* Legacy activities can regenerate pieces from the original. */
+    }
     final file = LocalMedia.find(_imageUrl);
     if (file == null || _layout.regions.isEmpty) {
       if (mounted) {
@@ -107,7 +146,9 @@ class _DragDropActivityState extends State<DragDropActivity> {
       }
       source.dispose();
       codec.dispose();
-      if (mounted) setState(() => _pieces = pieces);
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _pieces = pieces);
+      }
     } on Object {
       if (mounted) {
         setState(() => _pieces = List.filled(_layout.regions.length, null));

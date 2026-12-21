@@ -71,6 +71,7 @@ class QuestionInput extends StatelessWidget {
         return DragDropActivity(
           image: question.mainImage,
           selections: question.selections,
+          images: question.images,
           initialPlacements: currentAnswer is Map
               ? {
                   for (final entry in currentAnswer.entries)

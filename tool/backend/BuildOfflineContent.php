@@ -13,6 +13,7 @@ final class BuildOfflineContent extends Command
     public function handle(OfflineContentPublisher $publisher): int
     {
         $this->info('Publishing offline curriculum content...');
+        $publisher->clearFinishedBuild();
         $directory = $publisher->currentDirectory();
         $manifest = json_decode(file_get_contents($directory.'/manifest.json'), true);
         $this->info('Version: '.$manifest['version']);

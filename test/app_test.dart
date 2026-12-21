@@ -12,7 +12,6 @@ import 'package:school_platform_windows/data/models.dart';
 import 'package:school_platform_windows/data/question_marking.dart';
 import 'package:school_platform_windows/main.dart';
 import 'package:school_platform_windows/state/session.dart';
-import 'package:school_platform_windows/widgets/app_shell.dart';
 import 'package:school_platform_windows/widgets/question_input.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';

@@ -85,6 +85,9 @@ def parse_row(line):
 
 # Same aliases as normalizeQuestionType() in the web platform's AssessmentController.
 QUESTION_TYPES = {
+    "multiple-choice": "multiplechoice", "true_or_false": "trueorfalse", "true/false": "trueorfalse", "true-false": "trueorfalse",
+    "check_list": "checklist", "multi_select": "checklist", "multiple-select": "checklist",
+    "drag_and_drop": "draganddrop", "dragdrop": "draganddrop",
     "multiple_choice": "multiplechoice", "single": "multiplechoice",
     "true_false": "trueorfalse",
     "short_answer": "shortanswer", "text": "shortanswer",

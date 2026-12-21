@@ -84,7 +84,7 @@ class _SittingState extends State<_Sitting> {
 
   List<Question> get questions => widget.questions;
   int get _answered =>
-      questions.where((q) => isAnswered(_answers[q.id])).length;
+      questions.where((q) => isQuestionAnswered(q, _answers[q.id])).length;
 
   @override
   void dispose() {
@@ -191,7 +191,10 @@ class _SittingState extends State<_Sitting> {
                     _NumberButton(
                       number: i + 1,
                       current: i == _index,
-                      answered: isAnswered(_answers[question.id]),
+                      answered: isQuestionAnswered(
+                        question,
+                        _answers[question.id],
+                      ),
                       onTap: () => _goTo(i),
                     ),
                 ],
@@ -210,7 +213,7 @@ class _SittingState extends State<_Sitting> {
                       ),
                     ),
                     // A fill-in question's text is the answered sentence.
-                    if (q.type == 'fillintheblanksnew')
+                    if (q.type == 'fillintheblanksnew' && !q.legacyBlanks)
                       const Padding(
                         padding: EdgeInsets.only(top: 8),
                         child: Text(

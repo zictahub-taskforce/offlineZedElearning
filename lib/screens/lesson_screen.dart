@@ -277,6 +277,7 @@ class _Block extends StatelessWidget {
             DragDropActivity(
               image: block.activityImage,
               selections: block.activitySelections,
+              images: block.activityImages,
               showCheck: true,
               defaultCanvasHeight: 450,
             ),
