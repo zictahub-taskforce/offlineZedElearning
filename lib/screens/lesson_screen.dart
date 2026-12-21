@@ -279,7 +279,7 @@ class _Block extends StatelessWidget {
               selections: block.activitySelections,
               images: block.activityImages,
               showCheck: true,
-              defaultCanvasHeight: 450,
+              defaultCanvasHeight: 600,
             ),
           ],
         ),

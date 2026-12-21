@@ -14,7 +14,7 @@ use RuntimeException;
 final class OfflineContentPublisher
 {
     // Bump when bundle layout or file resolution changes, to invalidate older immutable bundles.
-    private const BUNDLE_REVISION = 4;
+    private const BUNDLE_REVISION = 5;
 
     private const TABLES = [
         'grades', 'subjects', 'syllabi', 'topics', 'subtopics', 'outcomes',
@@ -756,7 +756,11 @@ final class OfflineContentPublisher
                     if ($raw === '' || str_starts_with($raw, 'data:')) continue;
                     $decoded = json_decode($raw, true);
                     if (is_string($decoded)) $decoded = json_decode($decoded, true);
-                    if ($column === 'images' && is_array($decoded)) continue;
+                    if ($column === 'images' && is_array($decoded)) {
+                        $update = $db->prepare("UPDATE `$table` SET `$column` = ? WHERE `$key` = ?");
+                        $update->execute([json_encode($this->activityPiecePaths($decoded), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR), $row[$key]]);
+                        continue;
+                    }
                     $path = rawurldecode(parse_url($raw, PHP_URL_PATH) ?: $raw);
                     $path = preg_replace('~^/?storage/~', '', ltrim($path, '/'));
                     if (str_contains($path, '..') || str_contains($path, '\\')) {
@@ -779,7 +783,7 @@ final class OfflineContentPublisher
                         $chips = json_decode(file_get_contents($source), true, 512, JSON_THROW_ON_ERROR);
                         if (is_string($chips)) $chips = json_decode($chips, true, 512, JSON_THROW_ON_ERROR);
                         if (!is_array($chips)) throw new RuntimeException('Invalid saved activity pieces: '.$raw);
-                        $value = json_encode($chips, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+                        $value = json_encode($this->activityPiecePaths($chips), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
                     } else {
                         // Canonical storage URL maps to media/<relative> on desktop.
                         $relative = str_starts_with($relative, 'uploads/') || str_starts_with($relative, 'mediafiles/') ? $relative : 'uploads/'.$relative;
@@ -915,6 +919,23 @@ final class OfflineContentPublisher
         if (preg_match('~(?:^|/)storage/((?:uploads|mediafiles)/.+)$~i', $path, $match)) $path = $match[1];
         $path = strtolower(ltrim($path, '/'));
         return isset($missing[$path]);
+    }
+
+    /** Saved pieces may contain image filenames instead of embedded base64. */
+    private function activityPiecePaths(array $pieces): array
+    {
+        foreach ($pieces as $key => $piece) {
+            if (!is_string($piece) || str_starts_with($piece, 'data:')) continue;
+            $path = rawurldecode(parse_url($piece, PHP_URL_PATH) ?: $piece);
+            if (!preg_match('~\.(png|jpe?g|gif|webp|svg)$~i', $path)) continue;
+            $path = preg_replace('~^/?storage/~', '', ltrim($path, '/'));
+            if (str_contains($path, '..') || str_contains($path, '\\')) {
+                throw new RuntimeException('Unsafe activity piece path.');
+            }
+            if (!str_starts_with($path, 'uploads/') && !str_starts_with($path, 'mediafiles/')) $path = 'uploads/'.$path;
+            $pieces[$key] = 'https://elearningzambia.com/storage/'.$path;
+        }
+        return $pieces;
     }
 
     private function resolveMedia(string $relative): ?string

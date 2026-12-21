@@ -309,12 +309,21 @@ void main() {
     expect(answer, 'My answer');
 
     await show(
-      Question(id: 2, type: 'checklist', text: '', options: ['a', 'b', 'c']),
+      Question(
+        id: 2,
+        type: 'checklist',
+        text: '',
+        options: ['a', 'b', 'c'],
+        correctAnswer: '["a","c"]',
+      ),
     );
     await tester.tap(find.byType(InkWell).first);
     await tester.pump();
     await tester.tap(find.byType(InkWell).last);
     expect(answer, {'a', 'c'});
+    await tester.pump();
+    await tester.tap(find.byType(InkWell).at(1));
+    expect(answer, {'a', 'c'}); // Selection limit matches the web and mobile.
 
     await show(
       Question(
@@ -370,6 +379,10 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(answer, {1: 0});
+    await tester.tap(find.text('Reset pieces'));
+    await tester.pumpAndSettle();
+    expect(answer, isEmpty);
+    expect(find.byKey(const ValueKey('dragdrop-piece-0')), findsOneWidget);
   });
 
   testWidgets('screens fit a narrow window', (tester) async {

@@ -65,6 +65,50 @@ class LabLibrary {
 
   bool get isEmpty => labs.isEmpty;
 
+  /// Resolve authored website links against the installed catalogue.
+  static String? offlineRoute(String url, List<Lab> labs) {
+    final uri = Uri.tryParse(url);
+    if (uri == null) return null;
+    if (uri.hasScheme && !['http', 'https'].contains(uri.scheme)) return null;
+    if (uri.hasAuthority &&
+        ![
+          'elearningzambia.com',
+          'www.elearningzambia.com',
+        ].contains(uri.host.toLowerCase())) {
+      return null;
+    }
+    final parts = uri.pathSegments.where((p) => p.isNotEmpty).toList();
+    if (parts.contains('..')) return null;
+    if (parts.length == 3 && parts.first == 'lab-viewer') {
+      final subject = parts[1] == 'math'
+          ? 'mathematics'
+          : parts[1].toLowerCase();
+      final index = labs.indexWhere(
+        (lab) => lab.id == parts[2] && lab.subject.toLowerCase() == subject,
+      );
+      return index < 0 ? '/labs' : '/lab/$index';
+    }
+    if (parts.length == 1 &&
+        (parts.first == 'virtual-labs' || parts.first.endsWith('-vlabs'))) {
+      return '/labs';
+    }
+    if (parts.isNotEmpty &&
+        (parts.first == 'public_html' ||
+            parts.first == 'labs' ||
+            parts.last.endsWith('.html'))) {
+      final path = parts.join('/');
+      final index = labs.indexWhere(
+        (lab) =>
+            path == lab.file ||
+            path == 'public_html/${lab.file}' ||
+            path == 'labs/${lab.file}',
+      );
+      if (index >= 0) return '/lab/$index';
+      if (parts.first == 'public_html' || parts.first == 'labs') return '/labs';
+    }
+    return null;
+  }
+
   List<String> get subjects => {for (final l in labs) l.subject}.toList();
 
   /// The address of [lab], starting the server the first time.

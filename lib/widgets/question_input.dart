@@ -45,10 +45,10 @@ class QuestionInput extends StatelessWidget {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Padding(
+            Padding(
               padding: EdgeInsets.only(bottom: 8),
               child: Text(
-                'Select all that apply',
+                'Select ${question.correctOptions.length} correct options',
                 style: TextStyle(color: Brand.muted),
               ),
             ),
@@ -62,7 +62,9 @@ class QuestionInput extends StatelessWidget {
                 onTap: () => onChanged(
                   chosen.contains(option)
                       ? ({...chosen}..remove(option))
-                      : {...chosen, option},
+                      : chosen.length < question.correctOptions.length
+                      ? {...chosen, option}
+                      : chosen,
                 ),
               ),
           ],

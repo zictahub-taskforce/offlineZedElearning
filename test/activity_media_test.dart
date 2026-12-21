@@ -27,6 +27,7 @@ void main() {
     );
     file.createSync(recursive: true);
     file.writeAsBytesSync(File('assets/images/error.png').readAsBytesSync());
+    file.copySync('${root.path}/media/uploads/main_image_legacy.png');
     await LocalMedia.initialize();
   });
   tearDown(() {
@@ -44,6 +45,49 @@ void main() {
       expect(LocalMedia.find(path), isNotNull, reason: path);
     }
     expect(LocalMedia.find('/storage/uploads/%2e%2e/private.png'), isNull);
+    expect(LocalMedia.find('main_image_legacy.png'), isNotNull);
+    expect(
+      LocalMedia.find(
+        'https://elearningzambia.com/storage/main_image_legacy.png',
+      ),
+      isNotNull,
+    );
+  });
+
+  testWidgets('saved pieces can reference packaged image filenames', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: DragDropActivity(
+                image: 'main_image_legacy.png',
+                images: jsonEncode(['main_image_legacy.png']),
+                selections: const {
+                  'canvasW': 600,
+                  'canvasH': 600,
+                  'rects': [
+                    {'x': 0, 'y': 0, 'width': 60, 'height': 60},
+                  ],
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widgetList<Image>(find.byType(Image))
+          .where((image) => image.image is MemoryImage),
+      isNotEmpty,
+    );
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets(

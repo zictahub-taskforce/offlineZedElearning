@@ -157,6 +157,14 @@ class Question {
     };
     final type = normalizeQuestionType('${row['question_type']}');
     final correct = _decodeJson(row['correct_answer']);
+    final legacyAnswers = _list(row['answers']).whereType<String>().toList();
+    final legacyBlanks = legacyAnswers.isNotEmpty
+        ? legacyAnswers
+        : _list(correct).isNotEmpty
+        ? _list(correct)
+        : correct == null
+        ? <Object?>[]
+        : [correct];
     return Question(
       id: _id(row['question_id']) ?? 0,
       type: type,
@@ -185,13 +193,7 @@ class Question {
             for (final entry in blanks.entries)
               BlankWord(entry.key, '', true, correct: entry.value)
           else
-            for (final entry
-                in (_list(correct).isNotEmpty
-                        ? _list(correct)
-                        : correct == null
-                        ? []
-                        : [correct])
-                    .indexed)
+            for (final entry in legacyBlanks.indexed)
               BlankWord(entry.$1, '', true, correct: _optionText(entry.$2)),
       ],
       hint: row['hint'] as String? ?? '',

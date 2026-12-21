@@ -94,14 +94,27 @@ class _DragDropActivityState extends State<DragDropActivity> {
       if (stored is List &&
           stored.length == _layout.regions.length &&
           stored.isNotEmpty) {
-        final pieces = stored.map((item) {
+        final pieces = <Uint8List>[];
+        for (final item in stored) {
           final value = item as String;
-          return base64Decode(
-            value.startsWith('data:')
-                ? value.substring(value.indexOf(',') + 1)
-                : value,
+          final local =
+              !value.startsWith('data:') &&
+                  RegExp(
+                    r'\.(png|jpe?g|gif|webp)([?#].*)?$',
+                    caseSensitive: false,
+                  ).hasMatch(value)
+              ? LocalMedia.find(value)
+              : null;
+          pieces.add(
+            local != null
+                ? await local.readAsBytes()
+                : base64Decode(
+                    value.startsWith('data:')
+                        ? value.substring(value.indexOf(',') + 1)
+                        : value,
+                  ),
           );
-        }).toList();
+        }
         if (mounted && generation == _loadGeneration) {
           setState(() => _pieces = pieces);
         }
@@ -112,7 +125,7 @@ class _DragDropActivityState extends State<DragDropActivity> {
     }
     final file = LocalMedia.find(_imageUrl);
     if (file == null || _layout.regions.isEmpty) {
-      if (mounted) {
+      if (mounted && generation == _loadGeneration) {
         setState(() => _pieces = List.filled(_layout.regions.length, null));
       }
       return;
@@ -150,7 +163,7 @@ class _DragDropActivityState extends State<DragDropActivity> {
         setState(() => _pieces = pieces);
       }
     } on Object {
-      if (mounted) {
+      if (mounted && generation == _loadGeneration) {
         setState(() => _pieces = List.filled(_layout.regions.length, null));
       }
     }
@@ -363,7 +376,6 @@ class _DragDropActivityState extends State<DragDropActivity> {
   ImageProvider _backgroundProvider() {
     final file = LocalMedia.find(_imageUrl);
     if (file != null) return FileImage(file);
-    if (_imageUrl.startsWith('http')) return NetworkImage(_imageUrl);
     return const AssetImage('assets/images/error.png');
   }
 
@@ -394,7 +406,13 @@ class _DragDropActivityState extends State<DragDropActivity> {
   Widget _pieceImage(int piece, {BoxFit fit = BoxFit.contain}) {
     final bytes = piece < _pieces.length ? _pieces[piece] : null;
     if (bytes != null) {
-      return Image.memory(bytes, fit: fit, gaplessPlayback: true);
+      return Image.memory(
+        bytes,
+        fit: fit,
+        gaplessPlayback: true,
+        errorBuilder: (_, _, _) =>
+            const Center(child: Text('Picture unavailable')),
+      );
     }
     return ColoredBox(
       color: const Color(0xFFE8F2FC),

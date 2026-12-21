@@ -23,6 +23,35 @@ Question question(
 int earned(Question q, Object? answer) => markAnswer(q, answer).earned;
 
 void main() {
+  test('legacy blank answer lists survive without a correct_answer field', () {
+    final q = question('fill_in_the_blank', answers: ['water', 'air']);
+    expect(q.blanks.length, 2);
+    expect(earned(q, {0: 'Water', 1: 'Air'}), 2);
+    expect(earned(q, {}), 0);
+  });
+  test(
+    'true false accepts the web aliases and review resolves indexed options',
+    () {
+      for (final value in ['true', 't', '1', 'yes']) {
+        expect(earned(question('trueorfalse', correct: value), 'True'), 1);
+        expect(earned(question('trueorfalse', correct: value), 'False'), 0);
+      }
+      for (final value in ['false', 'f', '0', 'no']) {
+        expect(earned(question('trueorfalse', correct: value), 'False'), 1);
+      }
+      expect(
+        review(
+          question(
+            'multiplechoice',
+            options: ['First', 'Second'],
+            correct: '1',
+          ),
+          'First',
+        ).correct,
+        'Second',
+      );
+    },
+  );
   test('web aliases and double encoded object options remain answerable', () {
     final q = Question.fromRow({
       'question_id': '3',
@@ -193,7 +222,8 @@ void main() {
       options: ['a', 'b', 'c'],
       correct: jsonEncode(['a', 'c']),
     );
-    expect(earned(q, {'a', 'b'}), 1);
+    expect(earned(q, {'a', 'b'}), 0);
+    expect(earned(q, {'a', 'b', 'c'}), 1);
     expect(earned(q, {'a', 'c'}), 2);
     expect(markAnswer(q, null).outOf, 2);
   });

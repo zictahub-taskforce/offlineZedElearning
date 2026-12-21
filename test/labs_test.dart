@@ -24,6 +24,39 @@ Iterable<String> localReferences(String html) sync* {
 }
 
 void main() {
+  test(
+    'website lab links resolve to the installed lab, including encoded filenames',
+    () {
+      const labs = [
+        Lab(
+          id: 'photosynthesis',
+          subject: 'Biology',
+          title: 'Photosynthesis',
+          description: '',
+          file: 'Rate of Photosynthesis Lab.html',
+        ),
+      ];
+      for (final url in [
+        'https://elearningzambia.com/lab-viewer/biology/photosynthesis',
+        '/lab-viewer/biology/photosynthesis?from=lesson',
+        '/public_html/Rate%20of%20Photosynthesis%20Lab.html',
+      ]) {
+        expect(LabLibrary.offlineRoute(url, labs), '/lab/0');
+      }
+      expect(
+        LabLibrary.offlineRoute('/lab-viewer/physics/photosynthesis', labs),
+        '/labs',
+      );
+      expect(LabLibrary.offlineRoute('/virtual-labs', labs), '/labs');
+      expect(
+        LabLibrary.offlineRoute(
+          'https://other.example/lab-viewer/biology/photosynthesis',
+          labs,
+        ),
+        isNull,
+      );
+    },
+  );
   late Directory temp;
 
   setUp(() {

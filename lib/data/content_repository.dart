@@ -232,7 +232,9 @@ class ContentRepository {
               JOIN lesson_assessments la USING (assessment_id)
               JOIN lesson_phases lp USING (lesson_phase_id)
               JOIN lessons l USING (lesson_id) $_upToGrade
-              WHERE sy.syllabus_id = ? AND q.correct_answer <> '')
+              WHERE sy.syllabus_id = ? AND (q.correct_answer <> ''
+                OR (q.question_type = 'draganddrop' AND q.selections IS NOT NULL)
+                OR (q.question_type = 'fillintheblanksnew' AND q.answers IS NOT NULL)))
             ORDER BY random() LIMIT ?''',
       [syllabusId, count],
     ))

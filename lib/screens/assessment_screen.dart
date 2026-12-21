@@ -114,6 +114,7 @@ class _SittingState extends State<_Sitting> {
   }
 
   Future<void> _submit() async {
+    if (_submitting) return;
     final missing = questions.length - _answered;
     if (missing > 0 &&
         !await confirm(
@@ -127,18 +128,31 @@ class _SittingState extends State<_Sitting> {
     if (!mounted) return;
     setState(() => _submitting = true);
     final marked = [for (final q in questions) review(q, _answers[q.id])];
-    final id = await context.read<Session>().saveAttempt(
-      Attempt(
-        assessmentId: widget.assessmentId,
-        syllabusId: widget.syllabusId,
-        title: widget.title,
-        earned: marked.fold(0, (sum, m) => sum + m.earned),
-        outOf: marked.fold(0, (sum, m) => sum + m.outOf),
-        taken: DateTime.now(),
-        answers: marked,
-      ),
-    );
-    if (mounted) context.go('/results/$id');
+    try {
+      final id = await context.read<Session>().saveAttempt(
+        Attempt(
+          assessmentId: widget.assessmentId,
+          syllabusId: widget.syllabusId,
+          title: widget.title,
+          earned: marked.fold(0, (sum, m) => sum + m.earned),
+          outOf: marked.fold(0, (sum, m) => sum + m.outOf),
+          taken: DateTime.now(),
+          answers: marked,
+        ),
+      );
+      if (mounted) context.go('/results/$id');
+    } on Object {
+      if (mounted) {
+        setState(() => _submitting = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Could not save your results. Your answers are still here. Please try again.',
+            ),
+          ),
+        );
+      }
+    }
   }
 
   @override
@@ -226,6 +240,14 @@ class _SittingState extends State<_Sitting> {
                       ContentHtml(q.text, fontSize: 19),
                     ],
                     const SizedBox(height: 22),
+                    if (markAnswer(q, null).outOf == 0)
+                      const Padding(
+                        padding: EdgeInsets.only(bottom: 12),
+                        child: Text(
+                          'This question has no usable answer key and will not count towards your score.',
+                          style: TextStyle(color: Brand.muted),
+                        ),
+                      ),
                     QuestionInput(
                       key: ValueKey(q.id),
                       question: q,

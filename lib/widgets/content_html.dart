@@ -5,6 +5,10 @@ import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' show parseFragment;
 import 'package:flutter_html/flutter_html.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:go_router/go_router.dart';
+import 'package:provider/provider.dart';
+
+import '/data/labs.dart';
 
 import '/data/local_media.dart';
 import '/theme.dart';
@@ -45,6 +49,14 @@ class ContentHtml extends StatelessWidget {
         ),
       },
       onLinkTap: (url, _, _) {
+        final route = LabLibrary.offlineRoute(
+          url ?? '',
+          context.read<LabLibrary?>()?.labs ?? const [],
+        );
+        if (route != null) {
+          context.push(route);
+          return;
+        }
         final uri = Uri.tryParse(url ?? '');
         if (uri != null && (uri.isScheme('http') || uri.isScheme('https'))) {
           launchUrl(uri);
@@ -82,14 +94,18 @@ String _normalizeTables(String source) {
   for (final paragraph in fragment.querySelectorAll('th p, td p').toList()) {
     _replaceTag(paragraph, 'span');
   }
-  for (final item in fragment
-      .querySelectorAll('th > ul > li, th > ol > li, td > ul > li, td > ol > li')
-      .toList()) {
+  for (final item
+      in fragment
+          .querySelectorAll(
+            'th > ul > li, th > ol > li, td > ul > li, td > ol > li',
+          )
+          .toList()) {
     _replaceTag(item, 'span');
   }
-  for (final list in fragment
-      .querySelectorAll('th > ul, th > ol, td > ul, td > ol')
-      .toList()) {
+  for (final list
+      in fragment
+          .querySelectorAll('th > ul, th > ol, td > ul, td > ol')
+          .toList()) {
     _replaceTag(list, 'span');
   }
   // The upstream table grid overflows on several valid office authored tables
@@ -108,9 +124,7 @@ String _normalizeTables(String source) {
         final content = dom.Element.tag('span')
           ..nodes.addAll(cells[i].nodes.toList());
         if (cells[i].localName == 'th') {
-          line.append(
-            dom.Element.tag('strong')..nodes.addAll(content.nodes),
-          );
+          line.append(dom.Element.tag('strong')..nodes.addAll(content.nodes));
         } else {
           line.append(content);
         }

@@ -6,7 +6,7 @@ import 'models.dart';
 
 /// Marks answers by the same rules as the web platform and mobile app: answers
 /// are compared as plain text ignoring case, a fill-in-the-blank question earns
-/// one mark per blank, and a checklist one mark per correct option.
+/// one mark per blank; checklist wrong selections cancel correct selections.
 ///
 /// What the learner's answer looks like depends on the question type:
 ///  * multiplechoice, trueorfalse, shortanswer: a String
@@ -49,7 +49,11 @@ Mark markAnswer(Question q, Object? answer) {
       final chosen = answer is Iterable
           ? answer.map((a) => _key('$a')).toSet()
           : const <String>{};
-      return Mark(chosen.intersection(correct).length, correct.length);
+      final hits = chosen.intersection(correct).length;
+      return Mark(
+        (hits - chosen.difference(correct).length).clamp(0, correct.length),
+        correct.length,
+      );
     case 'shortanswer':
       final accepted = q.acceptedAnswers;
       if (accepted.isEmpty) return const Mark(0, 0);
@@ -77,8 +81,14 @@ Mark markAnswer(Question q, Object? answer) {
       if (answer is! String || _key(answer).isEmpty) return const Mark(0, 1);
       final expected = q.type == 'multiplechoice'
           ? _correctOption(q, correct)
-          : correct;
-      return Mark(_key(answer) == _key(expected) ? 1 : 0, 1);
+          : _truthKey(correct);
+      return Mark(
+        (q.type == 'trueorfalse' ? _truthKey(answer) : _key(answer)) ==
+                _key(expected)
+            ? 1
+            : 0,
+        1,
+      );
     default:
       return const Mark(0, 0);
   }
@@ -101,12 +111,13 @@ bool isQuestionAnswered(Question q, Object? answer) {
   }
   if (q.type == 'draganddrop') {
     final count = DragDropLayout.parse(q.selections).regions.length;
+    final pieces = answer is Map
+        ? List.generate(count, (i) => _integer(answer[i] ?? answer['$i']))
+        : const <int?>[];
     return answer is Map &&
         count > 0 &&
-        List.generate(
-          count,
-          (i) => i,
-        ).every((i) => _integer(answer[i] ?? answer['$i']) != null);
+        pieces.every((piece) => piece != null && piece >= 0 && piece < count) &&
+        pieces.toSet().length == count;
   }
   return isAnswered(answer);
 }
@@ -141,7 +152,7 @@ String _describe(Question q, Object answer) {
           .join('<br>'),
     Map m =>
       q.blanks
-          .map((w) => escape.convert('${m[w.id] ?? ''}'.trim()))
+          .map((w) => escape.convert('${m[w.id] ?? m['${w.id}'] ?? ''}'.trim()))
           .map((t) => t.isEmpty ? '—' : t)
           .join(', '),
     Iterable i => i.join('<br>'),
@@ -153,8 +164,14 @@ String _describe(Question q, Object answer) {
 String _describeCorrect(Question q) => switch (q.type) {
   'fillintheblanksnew' =>
     q.blanks.map((w) => const HtmlEscape().convert(w.correct)).join(', '),
-  'checklist' => q.correctOptions.join('<br>'),
-  'trueorfalse' => _key(q.correctAnswer ?? '') == 'true' ? 'True' : 'False',
+  'checklist' => q.correctOptions.map((a) => _correctOption(q, a)).join('<br>'),
+  'multiplechoice' => _correctOption(q, q.correctAnswer ?? ''),
+  'trueorfalse' =>
+    q.correctAnswer == null
+        ? ''
+        : _truthKey(q.correctAnswer!) == 'true'
+        ? 'True'
+        : 'False',
   'shortanswer' =>
     q.acceptedAnswers.map(const HtmlEscape().convert).join(' / '),
   'draganddrop' ||
@@ -165,9 +182,15 @@ String _describeCorrect(Question q) => switch (q.type) {
 
 int? _integer(Object? value) => switch (value) {
   int i => i,
-  num n => n.toInt(),
+  num n when n.isFinite && n == n.roundToDouble() => n.toInt(),
   String s => int.tryParse(s),
   _ => null,
+};
+
+String _truthKey(String value) => switch (_key(value)) {
+  't' || '1' || 'yes' => 'true',
+  'f' || '0' || 'no' => 'false',
+  final value => value,
 };
 
 /// A few stored answers drop the option's letter ("CPU" for "D. CPU").

@@ -45,6 +45,10 @@ class LocalMedia {
     for (final root in _roots) {
       final file = File(p.join(root, p.normalize(path)));
       if (file.existsSync()) return file;
+      if (!path.startsWith('uploads/') && !path.startsWith('mediafiles/')) {
+        final legacy = File(p.join(root, 'uploads', p.normalize(path)));
+        if (legacy.existsSync()) return legacy;
+      }
     }
     return null;
   }
