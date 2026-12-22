@@ -87,7 +87,6 @@ void main() {
       final mark = markAnswer(q, answer);
       if (mark.earned != mark.outOf) impossible.add('${q.id} ${q.type}');
     }
-    // Question 36's stored answer has the wrong letter on the platform.
-    expect(impossible, hasLength(lessThanOrEqualTo(1)), reason: '$impossible');
+    expect(impossible, isEmpty, reason: '$impossible');
   });
 }

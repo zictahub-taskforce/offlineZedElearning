@@ -294,6 +294,12 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $releaseDir "zedelearning_offline.exe"))) {
         throw "Flutter did not produce the expected Windows application."
     }
+    # Tells the installed app what content it shipped with, so its first
+    # update downloads only what changed instead of everything again.
+    [System.IO.File]::WriteAllText(
+        (Join-Path $releaseDir 'content-manifest.json'),
+        ($manifest | ConvertTo-Json -Depth 20 -Compress),
+        [System.Text.UTF8Encoding]::new($false))
     New-Item -ItemType Directory -Force -Path $outputPath | Out-Null
     $env:OFFLINE_OUTPUT_DIR = $outputPath
     $env:OFFLINE_OUTPUT_BASE_FILENAME = $outputBaseFilename

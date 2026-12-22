@@ -14,7 +14,7 @@ use RuntimeException;
 final class OfflineContentPublisher
 {
     // Bump when bundle layout or file resolution changes, to invalidate older immutable bundles.
-    private const BUNDLE_REVISION = 5;
+    private const BUNDLE_REVISION = 7; // 6: virtual labs; 7: repaired double-escaped image addresses
 
     private const TABLES = [
         'grades', 'subjects', 'syllabi', 'topics', 'subtopics', 'outcomes',
@@ -367,6 +367,7 @@ final class OfflineContentPublisher
         ];
         file_put_contents($dir.'/files.json', json_encode($map, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
         file_put_contents($dir.'/manifest.json', json_encode($manifest, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
+        $this->removeTree($dir.'/.generated');
         @unlink($dir.'/files.pending.json');
         @unlink($dir.'/files.omitted.json');
         @unlink($dir.'/files.hashed.jsonl');
@@ -610,15 +611,14 @@ final class OfflineContentPublisher
         }
         ksort($mediaFiles);
         $state['media_files'] = $mediaFiles;
-        $labsRoot = public_path('offline-content/labs');
-        if (is_dir($labsRoot)) {
-            $labFiles = [];
-            $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($labsRoot, \FilesystemIterator::SKIP_DOTS));
-            foreach ($iterator as $file) {
-                if ($file->isFile()) $labFiles[substr($file->getPathname(), strlen($labsRoot) + 1)] = [$file->getSize(), $file->getMTime()];
+        // A changed lab, library copy or lab list makes a new version too.
+        $state['lab_list'] = config('virtual_labs.labs', []);
+        foreach (['labs' => config('virtual_labs.source'), 'lab_vendor' => config('virtual_labs.vendor')] as $label => $root) {
+            $files = [];
+            foreach ($this->filesUnder((string) $root) as $relative => $path) {
+                $files[$relative] = [filesize($path), filemtime($path)];
             }
-            ksort($labFiles);
-            $state['labs'] = $labFiles;
+            $state[$label] = $files;
         }
         return hash('sha256', json_encode($state, JSON_THROW_ON_ERROR));
     }
@@ -695,6 +695,11 @@ final class OfflineContentPublisher
     private function cleanHtml(?string $html): ?string
     {
         if (!$html || !str_contains($html, '<')) return $html;
+        // Some answers were saved with their HTML escaped twice (src=\"x.png\").
+        // Left alone, the quote ends up inside the image address.
+        if (preg_match('~=\s*\\\\"~', $html)) {
+            $html = str_replace(['\\"', '\\/'], ['"', '/'], $html);
+        }
         $prior = libxml_use_internal_errors(true);
         $document = new DOMDocument('1.0', 'UTF-8');
         $document->loadHTML('<!doctype html><html><body><div id="offline-root">'.$html.'</div></body></html>', LIBXML_NONET | LIBXML_HTML_NODEFDTD);
@@ -712,6 +717,12 @@ final class OfflineContentPublisher
                 if (!in_array($attribute->name, $allowed, true)) $node->removeAttribute($attribute->name);
             }
             $src = $node->getAttribute('src');
+            // Cut off anything a broken quote let into the address: x.png%22%20alt=...
+            $clean = preg_replace('~(?:\\\\|%5C)*(?:"|%22|&quot;).*$~is', '', $src);
+            if ($clean !== $src) {
+                $src = $clean;
+                $node->setAttribute('src', $src);
+            }
             if ($src && preg_match('~storage/((?:uploads|mediafiles)/[^?]+)~i', $src, $match)) {
                 $node->setAttribute('src', 'https://elearningzambia.com/storage/'.$match[1]);
                 if (strtolower($node->tagName) === 'iframe') {
@@ -826,17 +837,107 @@ final class OfflineContentPublisher
         }
         $this->omittedFiles = array_values($missing);
 
-        // A separately built labs bundle can be deployed here. It is optional.
-        $labsRoot = public_path('offline-content/labs');
-        if (is_dir($labsRoot)) {
-            $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($labsRoot, \FilesystemIterator::SKIP_DOTS));
-            foreach ($iterator as $file) {
-                if (!$file->isFile()) continue;
-                $relative = str_replace(DIRECTORY_SEPARATOR, '/', substr($file->getPathname(), strlen($labsRoot) + 1));
-                $files[] = ['path' => 'labs/'.$relative, 'source' => $file->getPathname()];
+        array_push($files, ...$this->labFiles($directory));
+        usort($files, fn ($a, $b) => strcmp($a['path'], $b['path']));
+
+        return $files;
+    }
+
+    /** Hosts the labs call that are tracking or need the internet, and are left alone. */
+    private const LAB_SKIP_HOSTS = [
+        'googletagmanager.com', 'google-analytics.com', 'cloudflareinsights.com',
+        'physics.bu.edu', 'creativecommons.org', 'purl.org', 'phet.colorado.edu',
+        'golabz.eu', 'github.com',
+    ];
+
+    /**
+     * The virtual labs, as the offline app expects them under labs/: every
+     * file of the website's lab folder, the library copies under
+     * labs/vendor/, and labs/labs.json listing the labs. Lab pages that load
+     * libraries from the internet are rewritten to load the copies instead.
+     */
+    private function labFiles(string $directory): array
+    {
+        $source = (string) config('virtual_labs.source');
+        $vendor = (string) config('virtual_labs.vendor');
+        if (!is_dir($source)) return [];
+        $generated = $directory.'/.generated/labs';
+
+        $files = [];
+        foreach ($this->filesUnder($source) as $relative => $path) {
+            if (preg_match('/\.(x?html?)$/i', $relative)) {
+                $html = (string) file_get_contents($path);
+                $local = $this->localiseLab($html, $relative, $vendor);
+                if ($local !== $html) {
+                    $path = $generated.'/'.$relative;
+                    if (!is_dir(dirname($path))) mkdir(dirname($path), 0775, true);
+                    file_put_contents($path, $local);
+                }
+            }
+            $files[] = ['path' => 'labs/'.$relative, 'source' => $path];
+        }
+        foreach ($this->filesUnder($vendor) as $relative => $path) {
+            $files[] = ['path' => 'labs/vendor/'.$relative, 'source' => $path];
+        }
+
+        $names = config('virtual_labs.subject_names', []);
+        $list = [];
+        foreach (config('virtual_labs.labs', []) as $subject => $labs) {
+            foreach ($labs as $id => $lab) {
+                if (!is_file($source.'/'.$lab['htmlFile'])) continue;
+                $list[] = [
+                    'id' => $id,
+                    'subject' => $names[$subject] ?? ucfirst($subject),
+                    'title' => $lab['title'],
+                    'description' => $lab['description'],
+                    'file' => $lab['htmlFile'],
+                ];
             }
         }
-        usort($files, fn ($a, $b) => strcmp($a['path'], $b['path']));
+        if (!$list) return [];
+        if (!is_dir($generated)) mkdir($generated, 0775, true);
+        file_put_contents($generated.'/labs.json', json_encode($list, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
+        $files[] = ['path' => 'labs/labs.json', 'source' => $generated.'/labs.json'];
+
+        return $files;
+    }
+
+    /** Points a lab page's internet libraries at the copies in labs/vendor/. */
+    private function localiseLab(string $html, string $relative, string $vendor): string
+    {
+        preg_match_all('~<(?:script|link)\b[^>]*?\b(?:src|href)\s*=\s*["\']((?:https?:)?//[^"\']+)["\']~i', $html, $matches);
+        $depth = substr_count($relative, '/');
+        foreach (array_unique($matches[1]) as $url) {
+            $full = str_starts_with($url, '//') ? 'https:'.$url : $url;
+            $parts = parse_url($full);
+            $host = $parts['host'] ?? '';
+            foreach (self::LAB_SKIP_HOSTS as $skip) {
+                if (str_ends_with($host, $skip)) continue 2;
+            }
+            // Same layout as tool/build_labs.py: vendor/<host>/<path>.
+            $path = trim($parts['path'] ?? '', '/') ?: 'index';
+            if (pathinfo($path, PATHINFO_EXTENSION) === '') $path .= '/index.js';
+            if (!is_file($vendor.'/'.$host.'/'.$path)) continue; // no copy: leave it online
+            $local = str_repeat('../', $depth).'vendor/'.$host.'/'.$path;
+            $html = str_replace(['"'.$url.'"', "'".$url."'"], ['"'.$local.'"', "'".$local."'"], $html);
+        }
+
+        return $html;
+    }
+
+    /** Files under $root, keyed by path relative to it, in a stable order. */
+    private function filesUnder(string $root): array
+    {
+        if ($root === '' || !is_dir($root)) return [];
+        $files = [];
+        $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS));
+        foreach ($iterator as $file) {
+            if (!$file->isFile() || $file->getFilename() === '.DS_Store') continue;
+            $relative = str_replace(DIRECTORY_SEPARATOR, '/', substr($file->getPathname(), strlen($root) + 1));
+            if (str_contains($relative, '..') || str_contains($relative, '\\')) continue;
+            $files[$relative] = $file->getPathname();
+        }
+        ksort($files);
 
         return $files;
     }

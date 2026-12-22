@@ -193,17 +193,44 @@ parameters, so quotes and `%` are safe.
 
 ### Virtual labs (`data/labs.dart`, `screens/labs_screen.dart`, `screens/lab_screen.dart`)
 
-`tool/build_labs.py` reads the web repo's `routes/web.php` catalogue, copies
-the referenced simulation files from `public/public_html`, and vendors linked
-JavaScript/CSS libraries into `offline_labs/`. The Windows CMake install step
-copies that folder beside the executable as `labs/`. If no catalogue is found,
-the sidebar hides the labs entry.
+The lab catalogue is `labs/labs.json` in the app-support folder (from an update)
+or beside the executable (from the installer); the first one found wins. It
+comes in the live package, which the web platform builds from its own lab pages
+(see [03-content-pipeline.md](03-content-pipeline.md#virtual-labs)). With no
+catalogue, the sidebar hides the labs entry.
 
 The app serves a selected lab and its sibling resources from an ephemeral HTTP
 server bound only to `127.0.0.1`; browser pages commonly fail to load sibling
 files from `file://` URLs. The embedded Windows WebView2 runtime loads that
 local address. The catalogue's integer route parameter is its current list
 position, so rebuild and ship the catalogue and files together.
+
+### Content updates (`data/content_updates.dart`, `state/update_checker.dart`, `screens/content_update_screen.dart`)
+
+- **Checking.** `UpdateChecker` asks the website for its manifest 20 seconds
+  after the app opens, then every hour. When the website's version differs from
+  the content in use, the shell shows a banner with **Download update**. Without
+  internet it stays silent. Closing the banner hides it until something new
+  turns up.
+- **What is installed.** `installedContent()` is the last downloaded update's
+  `content-manifest.json` in app-support, or else the one the installer put
+  beside the executable. `preferNewInstallerContent()` runs at startup: if a
+  newer installer has been installed over downloaded content, the installer's
+  content wins (downloaded media stays cached).
+- **Downloading.** `ContentUpdateService.download` fetches only files whose
+  path, size and SHA-256 don't match something already on the computer: in
+  app-support, beside the executable, or staged by an earlier attempt. Several
+  files download at once; each resumes with a byte range after a dropped
+  connection and retries on its own; **Pause** keeps everything received.
+  Partial files are named by fingerprint, so pieces of two versions never mix.
+  Everything is staged in `pending-content-update/` and checked before use.
+- **Installing.** `activatePendingContentUpdate()` runs at startup, before the
+  database opens. It moves the staged database, media and labs into
+  app-support. Files are moved, not copied, so 14 GB needs no extra space.
+- **Unpublished content** is simply absent from the new database, so it is
+  hidden; its files stay on disk and its progress is kept (the progress figures
+  in `Session` count only published lessons). Republished content comes back
+  with no new download.
 
 ## Look and feel
 

@@ -144,98 +144,105 @@ If the file isn't found, the picture or video streams from the web.
 
 ## Virtual labs
 
-```
-python tool/build_labs.py path/to/elearning-v2-front-end
-```
+The **live package includes the labs**. The web platform's publisher builds them
+on every **Build now** from the lab pages the website already deploys in
+`public/public_html`:
 
-This copies the 48 labs listed by `routes/web.php` and downloads their linked
-JavaScript/CSS libraries into `offline_labs/` (about 240 MB in the current
-bundle). Windows release builds copy it beside the app as `labs/`. The app's
-WebView2 page serves these files over a local-only HTTP server.
+- every lab file is packaged under `labs/`, with `labs/labs.json` listing the
+  48 labs from `config/virtual_labs.php` (the same list the website's lab viewer
+  uses: Physics 21, Mathematics 10, Chemistry 9, Biology 8);
+- pages that load jQuery, Bootstrap, Chart.js, three.js and so on from the
+  internet are rewritten to use copies in `labs/vendor/`. The 35 copies (4.8 MB)
+  live in the web repo under `resources/offline-labs/vendor`. Tracking scripts
+  are left alone and simply fail offline.
 
-The builder reads a local web-repository checkout; it does not log in to or
-scrape the production site. To build from the live version, use a source snapshot
-matching the commit deployed to production, then pass that checkout's path. Do
-not assume the newest branch is deployed. If the deployed commit is unknown,
-ask the web maintainer for the deployment commit or a source export first.
-The builder needs internet access to download third-party libraries, but the
-finished bundle runs offline.
+A changed lab page, library copy or lab list makes a new package version.
 
-## Live updates and installer build
+`tool/build_labs.py path/to/elearning-v2-front-end` still builds the same bundle
+locally into `offline_labs/`, for development without the live package. It is
+also how the library copies were first collected: rerun it if a lab gains a new
+library, then copy `offline_labs/vendor` into the web repo's
+`resources/offline-labs/vendor`.
 
-The app's **Update lessons** page downloads the latest content from the website
-selected under **Settings > Website address** (default `https://elearningzambia.com`).
-The app appends `/api/offline/v1/` when it contacts the website. Address changes
-require confirmation, are saved on that computer, and must use HTTPS. The same
-website is used for lesson updates and installer builds.
-The API must publish `manifest.json` and the matching content-only SQLite file
-and media/lab files. Every listed file includes a relative path, byte size and
-SHA-256 digest. The app stages and verifies downloads, then activates the
-database before it opens SQLite on the next launch. Interrupted downloads keep
-their partial files and resume with HTTP byte ranges when the user reconnects.
-This applies to both **Update lessons** and **Build installer EXE**. The files
-are rechecked against the manifest SHA-256 before activation or packaging. If a
-new content release is published, old partials are discarded. Learner profiles,
-progress and assessment results stay in the separate app-support database.
+## The live package
 
-The response format is:
+The web platform's **CDC → Offline content** page builds the package. **Build
+now** runs the build in short steps from the page itself, so it needs no
+terminal, cron or queue worker; **Pause** and **Continue** work at any point,
+and closing the page pauses it. Each build is a frozen snapshot: every file is
+copied into the version's own folder, so a published version never changes
+under a download. Files that are referenced but missing on the server are left
+out and listed in the manifest's `omitted_files`, without blocking the release.
+
+`/api/offline/v1/manifest.json` describes the current version:
 
 ```json
 {
   "format_version": 1,
-  "version": "release-id",
-  "database": {"path": "files/release-id/content.db", "size": 1234, "sha256": "<64 hex chars>"},
+  "version": "<64 hex chars>",
+  "database": {"path": "files/<version>/content.db", "size": 1234, "sha256": "<64 hex>"},
+  "database_gzip": {"path": "files/<version>/content.db.gz", "size": 456, "sha256": "<64 hex>"},
   "files": [
-    {"path": "media/mediafiles/example.jpg", "url": "files/release-id/media/mediafiles/example.jpg", "size": 1234, "sha256": "<64 hex chars>"},
-    {"path": "labs/labs.json", "url": "files/release-id/labs/labs.json", "size": 1234, "sha256": "<64 hex chars>"}
-  ]
+    {"path": "media/mediafiles/example.jpg", "url": "files/<version>/raw/<hex of path>", "size": 1234, "sha256": "<64 hex>"},
+    {"path": "labs/labs.json", "url": "files/<version>/raw/<hex of path>", "size": 1234, "sha256": "<64 hex>"}
+  ],
+  "omitted_files": [{"path": "uploads/x.png", "reason": "source_missing"}]
 }
 ```
 
-`database.path` and each file `url` resolve beneath the HTTPS API base URL.
-Files are served from the same host, and file paths are limited to `media/`
-and `labs/`. Generate this manifest from a verified content-only snapshot and
-publish the database and files before publishing the manifest.
+- `path` is where the file goes on the learner's computer; `url` is where to
+  fetch it. File addresses are opaque (`raw/<hex>`) and served as plain binary
+  with `no-transform`, so the hosting CDN cannot "optimise" images and change
+  their bytes, which would fail the fingerprint check.
+- The app downloads `database_gzip` when offered (about 13 MB instead of 39 MB)
+  and checks the unpacked file against `database`.
+- Downloads resume with HTTP byte ranges.
 
-In **Settings**, **Update all content** checks the selected website and starts
-downloading the newest complete content release. The **Update lessons** page
-also remains available in the main navigation. In a developer checkout, Settings
-also shows **Build installer EXE**. It asks where to save the setup file, then
-`tool/build_offline_package.ps1` downloads the live content snapshot and compiles
-the current Windows app with that content. Flutter and Inno Setup 6 must be
-installed on the developer computer.
+As of December 2026 the live package holds about 5,000 files: 14.4 GB of media
+(1,204 videos at full quality) and a 39 MB database.
 
-The privacy-safe Laravel API implementation is in the sibling web checkout at
-`C:\Users\mulum\Desktop\Lab\MOE\elearning-v2-front-end`. Its routes expose
-`/api/offline/v1/manifest.json` and versioned files. Run
-`php artisan offline:publish-content` to prebuild a snapshot. The manifest route
-also rebuilds the snapshot when curriculum content changes. The code exports an
-allowlist of curriculum tables and excludes user accounts, passwords, learner
-answers, progress and attempt records. The endpoint code still needs to be
-deployed to `elearningzambia.com` before the desktop app can fetch production
-content. To include updateable labs, publish the lab bundle under
-`public/offline-content/labs/`; if the manifest omits labs, the installer build
-keeps its existing local labs bundle.
+## How learners get updates
 
-## Updating content
+See [02-architecture.md](02-architecture.md#content-updates) for the app side.
+In short:
 
-Activity export revision 3 retains drag-and-drop assessments, resolves backgrounds
-from the uploads disk and legacy public storage, and embeds saved image-piece
-lists in the exported SQLite database. The desktop uses those saved pieces and
-only crops the background for legacy activities without saved pieces. Backgrounds,
-assessment option images, hints and practical-activity illustrations are included
-in the media manifest. Missing referenced files stop publication with an error.
+1. The app checks the website shortly after opening and every hour. When the
+   website has a newer version, a banner says **New lessons are available**.
+2. **Download update** fetches only what changed. Files already on the computer
+   are reused, whether they came from the installer or an earlier update; that
+   includes files that were unpublished and later published again.
+3. The update installs the next time the app opens.
 
-After deploying this publisher change, run **Offline content > Build now** on the
-web and wait for **Ready**, then **Update all content** on the desktop and restart.
-Rebuild installers after that publication so they include the corrected snapshot.
-Existing installers cannot recover resources omitted from their old manifest.
+Unpublished content is hidden, not deleted: each version's database contains
+only what is published, so a lesson taken down on the website disappears with
+the next update. Its pictures and videos stay cached, and the learner's progress
+is kept. If the lesson is published again, it reappears with that progress and
+needs no fresh download.
 
-1. Get a fresh export.
+## Building an installer
+
+**Settings → Build installer EXE** in a developer checkout, or
+`tool/build_offline_package.ps1`, downloads the live package (reusing what this
+computer already has), builds the app and makes an Inno Setup installer: a
+setup EXE plus `-1.bin`, `-2.bin`… data parts, which must stay together. See
+[04-development.md](04-development.md).
+
+The installer also contains `content-manifest.json` describing its content. An
+installed computer therefore counts that content as current, and its first
+update downloads only what changed since the installer was built. Installing a
+newer installer over a computer that downloaded updates switches it to the
+installer's content; downloaded media stays cached for reuse.
+
+## Building content locally
+
+For development without the live package:
+
+1. Get a fresh database export (see above).
 2. Run `build_offline_db.py`, then `download_media.py`, which only fetches
    new files.
 3. Run `flutter test` to confirm nothing broke.
-4. Run `flutter build windows --release` and ship the folder.
+
+Or fetch the live database with `tool/download_offline_database.ps1`.
 
 Learners keep their progress: it lives in a different database, keyed by the
 platform's lesson ids, which don't change.

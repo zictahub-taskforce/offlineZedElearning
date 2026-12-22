@@ -241,11 +241,17 @@ class _SittingState extends State<_Sitting> {
                     ],
                     const SizedBox(height: 22),
                     if (markAnswer(q, null).outOf == 0)
-                      const Padding(
-                        padding: EdgeInsets.only(bottom: 12),
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
                         child: Text(
-                          'This question has no usable answer key and will not count towards your score.',
-                          style: TextStyle(color: Brand.muted),
+                          // Most are essays, letters and reading practice,
+                          // which only a teacher can mark.
+                          q.type == 'shortanswer'
+                              ? 'This is a writing task. Write your answer, then go over it '
+                                    'with your teacher. It does not count towards your score.'
+                              : 'This question has no answer to check against, so it does '
+                                    'not count towards your score.',
+                          style: const TextStyle(color: Brand.muted),
                         ),
                       ),
                     QuestionInput(

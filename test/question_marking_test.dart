@@ -163,6 +163,17 @@ void main() {
     expect(earned(q, 'A. LCD'), 0);
   });
 
+  test('an answer key whose letter disagrees with its text uses the text', () {
+    // Question 36 on the platform: the key says "B." with option A's words.
+    final q = question(
+      'multiplechoice',
+      options: ['A.\tThank you very much.', 'B. \tOf course I deserve this.'],
+      correct: 'B. \tThank you very much.',
+    );
+    expect(earned(q, 'A.\tThank you very much.'), 1);
+    expect(earned(q, 'B. \tOf course I deserve this.'), 0);
+  });
+
   test('true or false', () {
     final q = question('trueorfalse', correct: 'true');
     expect(earned(q, 'True'), 1);

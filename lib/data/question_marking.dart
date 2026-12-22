@@ -201,6 +201,15 @@ String _correctOption(Question q, String correct) {
   for (final option in q.options) {
     if (_key(option).replaceFirst(lettered, '') == key) return option;
   }
+  // The key's letter disagrees with its text ("B. <text of option A>"):
+  // the text is the answer, the letter only a label.
+  final text = key.replaceFirst(lettered, '');
+  final byText = [
+    for (final option in q.options)
+      if (text.isNotEmpty && _key(option).replaceFirst(lettered, '') == text)
+        option,
+  ];
+  if (byText.length == 1) return byText.single;
   final index =
       int.tryParse(key) ??
       (RegExp(r'^[a-z]$').hasMatch(key) ? key.codeUnitAt(0) - 97 : null);

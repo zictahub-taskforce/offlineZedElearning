@@ -4,7 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:window_manager/window_manager.dart';
 
+import 'package:provider/provider.dart';
+
 import '/data/content_updates.dart';
+import '/state/update_checker.dart';
 import '/theme.dart';
 import '/widgets/common.dart';
 
@@ -126,6 +129,12 @@ class _ContentUpdateScreenState extends State<ContentUpdateScreen> {
         },
       );
       if (!mounted) return;
+      // The banner now says to reopen the app to finish.
+      try {
+        unawaited(context.read<UpdateChecker>().checkNow());
+      } on ProviderNotFoundException {
+        // Shown on its own, as in some tests.
+      }
       setState(() {
         _downloading = false;
         _ready = true;

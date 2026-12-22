@@ -12,6 +12,7 @@ import 'package:school_platform_windows/data/models.dart';
 import 'package:school_platform_windows/data/question_marking.dart';
 import 'package:school_platform_windows/main.dart';
 import 'package:school_platform_windows/state/session.dart';
+import 'package:school_platform_windows/state/update_checker.dart';
 import 'package:school_platform_windows/widgets/question_input.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -62,7 +63,9 @@ void main() {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(RepaintBoundary(child: OfflineApp(session)));
+    await tester.pumpWidget(
+      RepaintBoundary(child: OfflineApp(session, updates: UpdateChecker())),
+    );
     await settle(tester);
   }
 

@@ -130,7 +130,7 @@ class _AnswerCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final (icon, color, label) = item.outOf == 0
-        ? (Icons.remove_circle_outline, Brand.muted, 'Not marked')
+        ? (Icons.rate_review_outlined, Brand.muted, 'For your teacher to mark')
         : item.earned == item.outOf
         ? (Icons.check_circle, Brand.success, 'Correct')
         : item.earned > 0

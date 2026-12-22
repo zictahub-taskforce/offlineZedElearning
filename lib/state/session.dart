@@ -110,8 +110,14 @@ class Session extends ChangeNotifier {
 
   LessonProgress? lessonProgress(int lessonId) => _progress[lessonId];
 
-  int get lessonsCompleted =>
-      _progress.values.where((p) => p.isComplete).length;
+  /// Lessons published in the content in use. A lesson taken down on the
+  /// website disappears from the next update, but its progress is kept here
+  /// and counts again if it is published again.
+  late final Set<int> _published = {for (final s in subjects) ...s.lessonIds};
+
+  int get lessonsCompleted => _progress.values
+      .where((p) => p.isComplete && _published.contains(p.lessonId))
+      .length;
 
   int completedIn(Subject subject) => subject.lessonIds
       .where((id) => _progress[id]?.isComplete ?? false)
@@ -119,7 +125,9 @@ class Session extends ChangeNotifier {
 
   /// Lessons started but not finished, most recent first.
   List<LessonProgress> get unfinished =>
-      _progress.values.where((p) => !p.isComplete).toList()
+      _progress.values
+          .where((p) => !p.isComplete && _published.contains(p.lessonId))
+          .toList()
         ..sort((a, b) => b.updated.compareTo(a.updated));
 
   /// Average of the best result in each assessment or exam taken.

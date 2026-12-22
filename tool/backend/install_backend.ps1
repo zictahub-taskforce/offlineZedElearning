@@ -14,7 +14,10 @@ $copies = @(
     @{ Source = 'OfflineContentPublisher.php'; Target = 'app/Services/OfflineContentPublisher.php' },
     @{ Source = 'OfflineContentController.php'; Target = 'app/Http/Controllers/Api/OfflineContentController.php' },
     @{ Source = 'BuildOfflineContent.php'; Target = 'app/Console/Commands/BuildOfflineContent.php' },
-    @{ Source = 'offline_schema.sql'; Target = 'database/offline_schema.sql' }
+    @{ Source = 'offline_schema.sql'; Target = 'database/offline_schema.sql' },
+    # The lab list shared with the website's lab viewer. Library copies for
+    # offline labs live in the web repo under resources/offline-labs/vendor.
+    @{ Source = 'virtual_labs.php'; Target = 'config/virtual_labs.php' }
 )
 foreach ($item in $copies) {
     $destination = Join-Path $backendRoot $item.Target

@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import '/data/labs.dart';
 import '/state/session.dart';
+import '/state/update_checker.dart';
 import '/theme.dart';
 
 /// The frame around every browsing screen: sidebar, search and profile.
@@ -26,11 +27,57 @@ class AppShell extends StatelessWidget {
             child: Column(
               children: [
                 _TopBar(showMenu: !wide),
+                const _UpdateBanner(),
                 Expanded(child: child),
               ],
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// "New lessons are available", from the hourly check of the website.
+class _UpdateBanner extends StatelessWidget {
+  const _UpdateBanner();
+
+  @override
+  Widget build(BuildContext context) {
+    final updates = context.watch<UpdateChecker>();
+    if (!updates.showBanner) return const SizedBox.shrink();
+    final ready = updates.readyToInstall && updates.available == null;
+    return Material(
+      color: const Color(0xFFE7F8F0),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+        child: Row(
+          children: [
+            Icon(
+              ready ? Icons.restart_alt : Icons.cloud_download_outlined,
+              color: Brand.success,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                ready
+                    ? 'New lessons are downloaded. Close and reopen the app to finish installing them.'
+                    : 'New lessons are available on the website.',
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ),
+            if (!ready)
+              FilledButton(
+                onPressed: () => context.go('/updates?download=1'),
+                child: const Text('Download update'),
+              ),
+            IconButton(
+              tooltip: 'Not now',
+              onPressed: updates.dismiss,
+              icon: const Icon(Icons.close),
+            ),
+          ],
+        ),
       ),
     );
   }

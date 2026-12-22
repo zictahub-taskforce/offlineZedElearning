@@ -19,7 +19,11 @@ class ContentServerSettings {
     defaultValue: 'https://elearningzambia.com',
   );
 
+  /// Used instead of the saved address, in tests.
+  static Uri? testWebsite;
+
   static Future<Uri> load() async {
+    if (testWebsite case final website?) return website;
     final prefs = await SharedPreferences.getInstance();
     final saved = prefs.getString(_preferenceKey);
     final legacy = prefs.getString(_legacyPreferenceKey);
@@ -301,13 +305,9 @@ class ContentUpdateService {
   }
 
   Future<bool> isCurrent(ContentManifest latest) async {
-    final support = await getApplicationSupportDirectory();
-    final currentFile = File(p.join(support.path, 'content-manifest.json'));
-    if (!currentFile.existsSync()) return false;
+    final current = await installedContent();
+    if (current == null) return false;
     try {
-      final json = jsonDecode(await currentFile.readAsString());
-      if (json is! Map<String, dynamic>) return false;
-      final current = ContentManifest.fromJson(json);
       if (current.databaseSha256 != latest.databaseSha256 ||
           current.files.length != latest.files.length) {
         return false;
@@ -369,28 +369,20 @@ class ContentUpdateService {
       await stagingManifest.writeAsString(manifestJson, flush: true);
     }
 
-    final installedManifestFile = File(
-      p.join(support.path, 'content-manifest.json'),
-    );
-    ContentManifest? installed;
-    if (installedManifestFile.existsSync()) {
-      try {
-        final json = jsonDecode(await installedManifestFile.readAsString());
-        if (json is Map<String, dynamic>) {
-          installed = ContentManifest.fromJson(json);
-        }
-      } on Object {
-        installed = null;
-      }
-    }
+    final installed = await installedContent();
+    final shipped = await shippedContent();
 
     final changedFiles = <ContentFile>[];
     for (final file in manifest.files) {
-      if (!await _sameFile(installed, file, support.path)) {
+      if (!await _sameFile(installed, file, support.path) &&
+          !await _shippedFile(shipped, file)) {
         changedFiles.add(file);
       }
     }
-    final installedDatabase = File(p.join(support.path, 'content.db'));
+    final downloadedDatabase = File(p.join(support.path, 'content.db'));
+    final installedDatabase = downloadedDatabase.existsSync()
+        ? downloadedDatabase
+        : shippedDatabaseFile();
     final stagedDatabase = File(p.join(root.path, 'content.db'));
     final dbChanged =
         installed?.databaseSha256 != manifest.databaseSha256 ||
@@ -571,6 +563,19 @@ class ContentUpdateService {
         }
       }
     }
+  }
+
+  /// The installer's copy of [next], when it is the same file. Trusted when
+  /// the installer's own manifest lists it; otherwise checked.
+  Future<bool> _shippedFile(ContentManifest? shipped, ContentFile next) async {
+    final local = File(p.joinAll([_appFolder, ...p.posix.split(next.path)]));
+    if (!local.existsSync() || await local.length() != next.size) return false;
+    final listed =
+        shipped?.files.any(
+          (old) => old.path == next.path && old.sha256 == next.sha256,
+        ) ??
+        false;
+    return listed || await _isVerified(local, next.sha256, next.size);
   }
 
   Future<bool> _sameFile(
@@ -858,6 +863,77 @@ class ContentUpdateService {
     // Disposing the screen must also wake retry waits and release its cache lock.
     pause();
   }
+}
+
+/// The folder the app is installed in. Tests point it elsewhere.
+String Function() appFolderLocator = () =>
+    p.dirname(Platform.resolvedExecutable);
+
+String get _appFolder => appFolderLocator();
+
+/// The content database the installer put beside the app.
+File shippedDatabaseFile() => File(
+  p.joinAll([
+    _appFolder,
+    'data',
+    'flutter_assets',
+    'assets',
+    'sqlite_db_files',
+    'sqlLiteElearning.db',
+  ]),
+);
+
+Future<ContentManifest?> _readManifest(File file) async {
+  if (!file.existsSync()) return null;
+  try {
+    // Tolerate a byte-order mark, which Windows tools like to add.
+    final text = (await file.readAsString()).replaceFirst('\uFEFF', '');
+    final json = jsonDecode(text);
+    return json is Map<String, dynamic> ? ContentManifest.fromJson(json) : null;
+  } on Object {
+    return null;
+  }
+}
+
+/// What the installer contains, if it was built with
+/// tool/build_offline_package.ps1.
+Future<ContentManifest?> shippedContent() =>
+    _readManifest(File(p.join(_appFolder, 'content-manifest.json')));
+
+/// The content the app is using now: the last downloaded update, or else
+/// what the installer shipped.
+Future<ContentManifest?> installedContent() async {
+  final support = await getApplicationSupportDirectory();
+  return await _readManifest(
+        File(p.join(support.path, 'content-manifest.json')),
+      ) ??
+      await shippedContent();
+}
+
+/// After a newer installer is installed over a computer that had downloaded
+/// updates, the installer's content must win. Downloaded pictures and videos
+/// stay cached, and are reused when a later update needs the same files.
+Future<void> preferNewInstallerContent() async {
+  final shipped = await shippedContent();
+  if (shipped == null) return; // a developer build
+  final support = await getApplicationSupportDirectory();
+  final marker = File(p.join(support.path, 'installer-content-version'));
+  final seen = marker.existsSync() ? await marker.readAsString() : null;
+  if (seen == shipped.version) return;
+  final downloaded = await _readManifest(
+    File(p.join(support.path, 'content-manifest.json')),
+  );
+  if (downloaded != null && downloaded.version != shipped.version) {
+    for (final name in ['content.db', 'content-manifest.json']) {
+      final file = File(p.join(support.path, name));
+      if (file.existsSync()) await file.delete();
+    }
+    // The downloaded lab list would otherwise hide the installer's.
+    final labs = File(p.join(support.path, 'labs', 'labs.json'));
+    if (labs.existsSync()) await labs.delete();
+  }
+  await support.create(recursive: true);
+  await marker.writeAsString(shipped.version);
 }
 
 /// Activates a complete downloaded update before opening SQLite or looking up

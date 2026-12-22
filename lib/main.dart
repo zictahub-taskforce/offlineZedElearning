@@ -15,6 +15,7 @@ import '/data/labs.dart';
 import '/data/learner_store.dart';
 import '/data/local_media.dart';
 import '/state/session.dart';
+import '/state/update_checker.dart';
 import '/widgets/common.dart';
 import 'router.dart';
 import 'theme.dart';
@@ -23,6 +24,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await _openWindow();
   try {
+    await preferNewInstallerContent();
     await activatePendingContentUpdate();
     final session = await _loadSession();
     runApp(OfflineApp(session, labs: await _loadLabs()));
@@ -109,10 +111,13 @@ Future<String> _contentPath(Directory support) async {
 }
 
 class OfflineApp extends StatefulWidget {
-  const OfflineApp(this.session, {super.key, this.labs});
+  const OfflineApp(this.session, {super.key, this.labs, this.updates});
 
   final Session session;
   final LabLibrary? labs;
+
+  /// Given in tests; otherwise the app checks the website itself.
+  final UpdateChecker? updates;
 
   @override
   State<OfflineApp> createState() => _OfflineAppState();
@@ -120,10 +125,12 @@ class OfflineApp extends StatefulWidget {
 
 class _OfflineAppState extends State<OfflineApp> {
   late final _router = buildRouter(widget.session);
+  late final _updates = widget.updates ?? (UpdateChecker()..start());
 
   @override
   void dispose() {
     _router.dispose();
+    if (widget.updates == null) _updates.dispose();
     super.dispose();
   }
 
@@ -132,6 +139,7 @@ class _OfflineAppState extends State<OfflineApp> {
     providers: [
       ChangeNotifierProvider.value(value: widget.session),
       Provider.value(value: widget.labs ?? LabLibrary.none()),
+      ChangeNotifierProvider.value(value: _updates),
     ],
     child: MaterialApp.router(
       title: 'zedElearning Offline',
