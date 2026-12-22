@@ -309,6 +309,13 @@ try {
         }
     }
 
+    # The build copies content into the Release folder but never removes
+    # files a release no longer has: start that content afresh.
+    foreach ($area in @('media', 'labs')) {
+        $old = Join-Path $repoRoot ("build\windows\x64\runner\Release\" + $area)
+        if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }
+    }
+
     Write-Host "Restoring Flutter packages..."
     Push-Location $repoRoot
     try {

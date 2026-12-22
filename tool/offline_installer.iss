@@ -25,7 +25,10 @@ UninstallDisplayIcon={app}\zedelearning_offline.exe
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional icons:"
 
 [Files]
-Source: "{#ReleaseDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Pictures and videos are already compressed: store them as they are. Packing
+; 14 GB of them again gains little, takes hours and can fail.
+Source: "{#ReleaseDir}\*"; Excludes: "\media\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#ReleaseDir}\media\*"; DestDir: "{app}\media"; Flags: ignoreversion recursesubdirs createallsubdirs nocompression
 
 [Icons]
 Name: "{group}\zedElearning Offline"; Filename: "{app}\zedelearning_offline.exe"
