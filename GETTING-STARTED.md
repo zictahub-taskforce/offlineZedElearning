@@ -49,37 +49,67 @@ The lessons aren't in git. Download them from the website:
 powershell -ExecutionPolicy Bypass -File .\tool\download_offline_database.ps1
 ```
 
-Pictures and videos aren't downloaded by this step. The app streams them while
-you're online. To have them offline, build the installer (step 5).
+Pictures and videos come later (step 5). Until then, the app shows them only
+while you're online.
 
-## 4. Run the app
+## 4. Open the app
+
+In the project folder, run:
 
 ```powershell
 flutter run -d windows
 ```
 
-The app opens. Press `q` in the terminal to close it. Run the same command
-again after pulling new code.
+The first time takes a few minutes while it builds. Then the app window opens:
 
-## 5. Build the installer for the flash drive
+1. Under **New here?**, type a name in **Your name**, for example `Test`.
+2. Click **Start learning**.
+3. You're in. The menu on the left has **All grades**, **My grade**,
+   **My progress**, **Update lessons**, **Virtual labs** and **Settings**.
 
-Choose either way. Both do the same thing.
+Keep the terminal open while you use the app. Press `q` in it to close the app.
 
-**From the app:** run it (step 4), then go to **Settings → Build an offline
-installer → Build installer EXE** and choose where to save it.
+## 5. Download the pictures and videos (in the app)
 
-**From a terminal:**
+1. In the left menu, click **Update lessons**.
+2. The page says **New content is available**. Click **Download update**.
+3. A progress bar shows how much is done. It's about 15 GB, so it can take
+   hours. You can:
+   - keep using the app, and the progress shows at the top of every page;
+   - click **Pause** and later **Continue download**;
+   - lose the internet or close the app: it carries on from where it stopped
+     the next time it's online.
+4. When it says **Update downloaded**, click **Close app**, then run
+   `flutter run -d windows` again. The new content is installed as it opens.
+
+The files go to `%APPDATA%\ZICTA\zedElearning Offline`. The installer build in
+step 6 reuses them, so nothing is downloaded twice.
+
+## 6. Export the installer (in the app)
+
+1. In the left menu, click **Settings**.
+2. Scroll to **Build an offline installer** and click **Build installer EXE**.
+3. A save window opens. Choose a folder, for example a new folder on your
+   Desktop called `zedElearning installer`, and click **Save**.
+4. The button changes to **Building installer…** and the build's messages
+   appear below it. **Stay on the Settings page** until it finishes, which
+   takes about half an hour when step 5 is done.
+5. It says **Installer built and saved to the selected location.** Open that
+   folder. The files are listed in the table below.
+
+**Or from a terminal**, with the same result (saved in `dist\`):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\tool\build_offline_package.ps1
 ```
 
-The build downloads everything published on the website (about 15 GB the
-first time), checks every file, builds the app and packs the installer.
+Either way, the build checks the website for anything newer, downloads only
+what's missing, checks every file, builds the app and packs the installer.
 
 - **If it stops** (the internet cuts out or the computer turns off), run it
-  again. It carries on from where it stopped and keeps what it already downloaded.
-- **Next time** it only downloads what changed on the website.
+  again. It carries on and keeps what it already downloaded.
+- **If you skipped step 5**, the build downloads the 15 GB itself. It just
+  takes longer.
 
 ### Where the results are
 
@@ -88,7 +118,7 @@ first time), checks every file, builds the app and packs the installer.
 | `dist\` (or the folder you chose in the app) | `zedElearningOfflineSetup.exe` plus `-1.bin` to `-7.bin` (14 GB in total) | **Copy to the flash drive.** Copy all the files together into one folder |
 | `build\windows\x64\runner\Release\` | The ready-to-run app with all lessons, videos and labs | Run `zedelearning_offline.exe` straight from it, or copy the whole folder to another computer without installing |
 
-## 6. Install on a learner's computer
+## 7. Install on a learner's computer
 
 1. Copy the whole folder of installer files from the flash drive onto the
    computer, or run it from the drive.
