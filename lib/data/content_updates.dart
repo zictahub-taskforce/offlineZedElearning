@@ -432,7 +432,20 @@ class ContentUpdateService {
       onProgress(received, total);
     }
 
-    onProgress(0, total);
+    // Count what is already on disk from earlier attempts, so the progress
+    // bar starts where the download stopped instead of climbing from zero
+    // while those files are re-checked.
+    for (final (index, (_, target, hash, size)) in tasks.indexed) {
+      final partial = File('${target.path}.${hash.substring(0, 16)}.part');
+      final have = target.existsSync() && target.lengthSync() == size
+          ? size
+          : partial.existsSync()
+          ? partial.lengthSync().clamp(0, size)
+          : 0;
+      counts[index] = have;
+      received += have;
+    }
+    onProgress(received, total);
 
     Future<void> worker() async {
       while (!stopped.isCompleted && !_paused && nextTask < tasks.length) {

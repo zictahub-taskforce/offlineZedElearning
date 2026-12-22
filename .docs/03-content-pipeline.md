@@ -211,7 +211,11 @@ In short:
 2. **Download update** fetches only what changed. Files already on the computer
    are reused, whether they came from the installer or an earlier update; that
    includes files that were unpublished and later published again.
-3. The update installs the next time the app opens.
+3. The download runs in the background while the learner uses the app; the
+   banner shows its progress on every page. A dropped connection, a pause or
+   closing the app loses nothing: it carries on from where it stopped (by
+   itself at the next start, unless the learner paused it).
+4. The update installs the next time the app opens.
 
 Unpublished content is hidden, not deleted: each version's database contains
 only what is published, so a lesson taken down on the website disappears with

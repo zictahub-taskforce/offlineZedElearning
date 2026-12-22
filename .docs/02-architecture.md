@@ -224,6 +224,14 @@ position, so rebuild and ship the catalogue and files together.
   connection and retries on its own; **Pause** keeps everything received.
   Partial files are named by fingerprint, so pieces of two versions never mix.
   Everything is staged in `pending-content-update/` and checked before use.
+- **The download belongs to the app, not the page.** `UpdateChecker` owns the
+  download, so the learner can leave the Update page and carry on studying; the
+  banner on every page shows the percentage, and the Update page shows the same
+  progress when reopened. Progress starts from the bytes already on disk, so a
+  resumed download never counts up from zero. A persisted flag
+  (`content_download_wanted`) makes an interrupted download carry on by itself
+  the next time the app opens; **Pause** clears it, so a paused download stays
+  paused until **Continue**. Started without internet, it waits and retries.
 - **Installing.** `activatePendingContentUpdate()` runs at startup, before the
   database opens. It moves the staged database, media and labs into
   app-support. Files are moved, not copied, so 14 GB needs no extra space.

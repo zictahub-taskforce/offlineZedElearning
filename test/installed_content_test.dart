@@ -1,11 +1,16 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:provider/provider.dart';
 import 'package:school_platform_windows/data/content_updates.dart';
+import 'package:school_platform_windows/screens/content_update_screen.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:school_platform_windows/state/update_checker.dart';
 
 class _TempPaths extends PathProviderPlatform {
@@ -101,9 +106,14 @@ void main() {
         HttpClient()
           ..badCertificateCallback = (_, host, _) => host == 'localhost';
     server = await TestServer.start();
+    SharedPreferences.setMockInitialValues({});
+    ContentServerSettings.testWebsite = server.website;
+    // Widget tests block the network; these talk to their own local server.
+    HttpOverrides.global = null;
   });
 
   tearDown(() async {
+    ContentServerSettings.testWebsite = null;
     await server.server.close(force: true);
     support.deleteSync(recursive: true);
     app.deleteSync(recursive: true);
@@ -222,7 +232,6 @@ void main() {
   );
 
   test('the background check is silent without internet', () async {
-    ContentServerSettings.testWebsite = Uri.parse('https://localhost:1');
     addTearDown(() => ContentServerSettings.testWebsite = null);
     final checker = UpdateChecker();
 
@@ -230,5 +239,128 @@ void main() {
 
     expect(checker.available, isNull);
     expect(checker.showBanner, isFalse);
+  });
+
+  group('the download belongs to the app, not the page', () {
+    testWidgets('leaving the update page does not stop the download', (
+      tester,
+    ) async {
+      install(release(server, 'v1', picture: picture, video: video));
+      release(server, 'v2', picture: picture, video: List.filled(9000, 3));
+      final updates = UpdateChecker();
+      await tester.runAsync(updates.checkNow);
+
+      Widget app(Widget page) => ChangeNotifierProvider.value(
+        value: updates,
+        child: MaterialApp(home: Scaffold(body: page)),
+      );
+      // Real time throughout, so the download's network calls run.
+      await tester.runAsync(() async {
+        await tester.pumpWidget(
+          app(const ContentUpdateScreen(autoDownload: true)),
+        );
+        await tester.pump(); // the download starts after the first frame
+        expect(updates.status, UpdateStatus.downloading);
+        // The learner goes to another page straight away.
+        await tester.pumpWidget(app(const Text('Another page')));
+        for (var i = 0; i < 300 && !updates.readyToInstall; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+      });
+
+      expect(updates.status, UpdateStatus.readyToInstall);
+      expect(
+        File(
+          p.join(support.path, 'pending-content-update', 'update.ready'),
+        ).existsSync(),
+        isTrue,
+      );
+    });
+  });
+
+  test('progress starts from what is already downloaded', () async {
+    final v1 = release(server, 'v1', picture: picture, video: video);
+    // An earlier attempt got part of the video before stopping.
+    final staged = p.join(support.path, 'pending-content-update');
+    final videoHash = (v1['files'] as List).last['sha256'] as String;
+    File(p.join(staged, 'media', 'clip.mp4.${videoHash.substring(0, 16)}.part'))
+      ..createSync(recursive: true)
+      ..writeAsBytesSync(video.sublist(0, 6000));
+    File(
+      p.join(staged, 'download-manifest.json'),
+    ).writeAsStringSync(jsonEncode(ContentManifest.fromJson(v1).toJson()));
+    final first = <int>[];
+
+    final updater = ContentUpdateService(websiteUri: server.website);
+    await updater.download(
+      await updater.check(),
+      onProgress: (received, _) => first.add(received),
+    );
+
+    expect(first.first, greaterThanOrEqualTo(6000), reason: 'not from zero');
+    expect(server.sent, contains('files/v1/media/clip.mp4'));
+  });
+
+  test(
+    'a download cut off by closing the app carries on at the next start',
+    () async {
+      release(server, 'v1', picture: picture, video: video);
+      SharedPreferences.setMockInitialValues({'content_download_wanted': true});
+
+      final updates = UpdateChecker(firstCheck: Duration.zero)..start();
+      addTearDown(updates.dispose);
+      for (var i = 0; i < 200 && !updates.readyToInstall; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+
+      expect(updates.status, UpdateStatus.readyToInstall);
+      expect(
+        (await SharedPreferences.getInstance()).getBool(
+          'content_download_wanted',
+        ),
+        isNull,
+      );
+    },
+  );
+
+  test('a paused download stays paused after a restart', () async {
+    release(server, 'v1', picture: picture, video: video);
+    final updates = UpdateChecker();
+    await updates.checkNow();
+    unawaited(updates.download());
+    await updates.pause();
+    for (
+      var i = 0;
+      i < 100 && updates.status == UpdateStatus.downloading;
+      i++
+    ) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(updates.status, UpdateStatus.paused);
+
+    final restarted = UpdateChecker(firstCheck: Duration.zero)..start();
+    addTearDown(restarted.dispose);
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(
+      restarted.status,
+      UpdateStatus.available,
+      reason: 'offered, not started',
+    );
+  });
+
+  test('a download started without internet waits for it', () async {
+    final updates = UpdateChecker();
+    final download = updates.download();
+    // Nothing published yet: the website can't give a release.
+    for (var i = 0; i < 500 && updates.retrying == null; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(updates.status, UpdateStatus.downloading);
+    expect(updates.retrying, contains('Waiting for the internet'));
+
+    // The connection comes back.
+    release(server, 'v1', picture: picture, video: video);
+    await download;
+    expect(updates.status, UpdateStatus.readyToInstall);
   });
 }

@@ -14,7 +14,7 @@ As of 22 December 2026.
 | Video | Plays on Windows, from the computer or streamed (checked by hand) |
 | Virtual labs | 48 simulations run offline in the app's built-in browser |
 | Live package | Built from **CDC → Offline content → Build now** on the website, in resumable steps; no terminal needed. Served at `/api/offline/v1/` |
-| Updates | Checked at start and hourly; banner when new content exists; downloads only what changed, resumes, pauses, retries; unpublished content hidden, not deleted |
+| Updates | Checked at start and hourly; banner when new content exists; downloads only what changed, in the background across pages, resumes (also after a restart), pauses, retries; unpublished content hidden, not deleted |
 | Installer | **Settings → Build installer EXE** (developer checkout) makes a multi-part Inno Setup installer with all live content, including full-quality video |
 
 The live package on 22 December 2026 held 5,014 files: 14.4 GB of media,

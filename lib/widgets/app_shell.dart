@@ -38,7 +38,8 @@ class AppShell extends StatelessWidget {
   }
 }
 
-/// "New lessons are available", from the hourly check of the website.
+/// The state of the content update, on every page: new content, the
+/// download's progress, or "reopen to finish".
 class _UpdateBanner extends StatelessWidget {
   const _UpdateBanner();
 
@@ -46,38 +47,78 @@ class _UpdateBanner extends StatelessWidget {
   Widget build(BuildContext context) {
     final updates = context.watch<UpdateChecker>();
     if (!updates.showBanner) return const SizedBox.shrink();
-    final ready = updates.readyToInstall && updates.available == null;
+    final percent = ((updates.fraction ?? 0) * 100).floor();
+    final (icon, message, action) = switch (updates.status) {
+      UpdateStatus.downloading => (
+        Icons.downloading,
+        updates.retrying != null
+            ? 'Downloading new lessons: $percent%. Waiting for the connection…'
+            : 'Downloading new lessons: $percent%. You can keep using the app.',
+        'View',
+      ),
+      UpdateStatus.paused => (
+        Icons.pause_circle_outline,
+        'The lesson download is paused at $percent%.',
+        'Continue',
+      ),
+      UpdateStatus.readyToInstall => (
+        Icons.restart_alt,
+        'New lessons are downloaded. Close and reopen the app to finish installing them.',
+        null,
+      ),
+      UpdateStatus.failed => (
+        Icons.error_outline,
+        'The lesson download stopped. Nothing downloaded so far is lost.',
+        'View',
+      ),
+      _ => (
+        Icons.cloud_download_outlined,
+        'New lessons are available on the website.',
+        'Download update',
+      ),
+    };
     return Material(
       color: const Color(0xFFE7F8F0),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-        child: Row(
-          children: [
-            Icon(
-              ready ? Icons.restart_alt : Icons.cloud_download_outlined,
-              color: Brand.success,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+            child: Row(
+              children: [
+                Icon(icon, color: Brand.success),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    message,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                ),
+                if (action != null)
+                  FilledButton(
+                    onPressed: () {
+                      if (updates.status == UpdateStatus.paused) {
+                        updates.download();
+                      }
+                      context.go(
+                        updates.status == UpdateStatus.available
+                            ? '/updates?download=1'
+                            : '/updates',
+                      );
+                    },
+                    child: Text(action),
+                  ),
+                IconButton(
+                  tooltip: 'Hide',
+                  onPressed: updates.dismiss,
+                  icon: const Icon(Icons.close),
+                ),
+              ],
             ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(
-                ready
-                    ? 'New lessons are downloaded. Close and reopen the app to finish installing them.'
-                    : 'New lessons are available on the website.',
-                style: const TextStyle(fontWeight: FontWeight.w600),
-              ),
-            ),
-            if (!ready)
-              FilledButton(
-                onPressed: () => context.go('/updates?download=1'),
-                child: const Text('Download update'),
-              ),
-            IconButton(
-              tooltip: 'Not now',
-              onPressed: updates.dismiss,
-              icon: const Icon(Icons.close),
-            ),
-          ],
-        ),
+          ),
+          if (updates.status == UpdateStatus.downloading)
+            LinearProgressIndicator(minHeight: 3, value: updates.fraction),
+        ],
       ),
     );
   }
