@@ -16,6 +16,8 @@ final class OfflineContentPublisher
     // Bump when bundle layout or file resolution changes, to invalidate older immutable bundles.
     private const BUNDLE_REVISION = 7; // 6: virtual labs; 7: repaired double-escaped image addresses
 
+    private ?array $labSettings = null;
+
     private const TABLES = [
         'grades', 'subjects', 'syllabi', 'topics', 'subtopics', 'outcomes',
         'lessons', 'lesson_phase_types', 'lesson_phases', 'texts', 'lesson_texts',
@@ -162,6 +164,7 @@ final class OfflineContentPublisher
                 'label' => 'Ready for offline downloads', 'percent' => 100, 'detail' => null,
                 'version' => $state['version'], 'file_count' => $state['file_count'] ?? 0,
                 'omitted_file_count' => $state['omitted_file_count'] ?? 0,
+                'lab_file_count' => $state['lab_file_count'] ?? null,
                 'database_bytes' => $state['database_bytes'] ?? 0];
         }
 
@@ -209,6 +212,7 @@ final class OfflineContentPublisher
             return ['version' => $version, 'phase' => 'done',
                 'file_count' => count($manifest['files'] ?? []),
                 'omitted_file_count' => count($manifest['omitted_files'] ?? []),
+                'lab_file_count' => $this->labFileCount($manifest['files'] ?? []),
                 'database_bytes' => $manifest['database']['size'] ?? 0];
         }
         $temp = '.building-'.bin2hex(random_bytes(8));
@@ -383,7 +387,68 @@ final class OfflineContentPublisher
 
         return ['version' => $version, 'phase' => 'done', 'file_count' => count($files),
             'omitted_file_count' => count($omitted),
+            'lab_file_count' => $this->labFileCount($files),
             'database_bytes' => $manifest['database']['size']];
+    }
+
+    /**
+     * What the next build will find for the virtual labs, for the admin page:
+     * where the lab pages are and how many labs are ready, or where it looked.
+     */
+    public function labReport(): array
+    {
+        $settings = $this->labSettings();
+        $relative = fn (string $path) => ltrim(str_replace([base_path(), '\\'], ['', '/'], $path), '/');
+        $found = 0;
+        foreach ($settings['labs'] as $labs) {
+            foreach ($labs as $lab) {
+                if ($settings['source'] !== '' && is_file($settings['source'].'/'.($lab['htmlFile'] ?? ''))) $found++;
+            }
+        }
+        $listed = array_sum(array_map('count', $settings['labs']));
+
+        return [
+            'listed' => $listed,
+            'found' => $found,
+            'folder' => $settings['source'] !== '' ? $relative($settings['source']) : null,
+            'looked_in' => array_map($relative, [public_path('public_html'), base_path('public/public_html'), base_path('public_html')]),
+            'libraries' => $settings['vendor'] !== '',
+        ];
+    }
+
+    /** How many of the package's files belong to the virtual labs. */
+    private function labFileCount(array $files): int
+    {
+        return count(array_filter($files, fn ($file) => str_starts_with((string) ($file['path'] ?? ''), 'labs/')));
+    }
+
+    /**
+     * The virtual labs settings. Reads config/virtual_labs.php directly when
+     * the server's cached configuration predates it (a cache made before the
+     * file existed has no labs, which would quietly leave them out), and finds
+     * the lab pages wherever the server keeps the public folder.
+     */
+    private function labSettings(): array
+    {
+        if ($this->labSettings !== null) return $this->labSettings;
+        $settings = config('virtual_labs');
+        if (!is_array($settings) || empty($settings['labs'])) {
+            $file = config_path('virtual_labs.php');
+            $settings = is_file($file) ? (require $file) : [];
+        }
+        $pick = function (array $candidates): string {
+            foreach ($candidates as $candidate) {
+                if (is_string($candidate) && $candidate !== '' && is_dir($candidate)) return $candidate;
+            }
+            return '';
+        };
+        $settings['source'] = $pick([$settings['source'] ?? null, public_path('public_html'),
+            base_path('public/public_html'), base_path('public_html')]);
+        $settings['vendor'] = $pick([$settings['vendor'] ?? null, resource_path('offline-labs/vendor')]);
+        $settings['labs'] = (array) ($settings['labs'] ?? []);
+        $settings['subject_names'] = (array) ($settings['subject_names'] ?? []);
+
+        return $this->labSettings = $settings;
     }
 
     /** Copies the next rows of $table after key $after. Returns the last key, or null when the table is done. */
@@ -612,8 +677,9 @@ final class OfflineContentPublisher
         ksort($mediaFiles);
         $state['media_files'] = $mediaFiles;
         // A changed lab, library copy or lab list makes a new version too.
-        $state['lab_list'] = config('virtual_labs.labs', []);
-        foreach (['labs' => config('virtual_labs.source'), 'lab_vendor' => config('virtual_labs.vendor')] as $label => $root) {
+        $labs = $this->labSettings();
+        $state['lab_list'] = $labs['labs'];
+        foreach (['labs' => $labs['source'], 'lab_vendor' => $labs['vendor']] as $label => $root) {
             $files = [];
             foreach ($this->filesUnder((string) $root) as $relative => $path) {
                 $files[$relative] = [filesize($path), filemtime($path)];
@@ -858,8 +924,9 @@ final class OfflineContentPublisher
      */
     private function labFiles(string $directory): array
     {
-        $source = (string) config('virtual_labs.source');
-        $vendor = (string) config('virtual_labs.vendor');
+        $settings = $this->labSettings();
+        $source = $settings['source'];
+        $vendor = $settings['vendor'];
         if (!is_dir($source)) return [];
         $generated = $directory.'/.generated/labs';
 
@@ -880,9 +947,9 @@ final class OfflineContentPublisher
             $files[] = ['path' => 'labs/vendor/'.$relative, 'source' => $path];
         }
 
-        $names = config('virtual_labs.subject_names', []);
+        $names = $settings['subject_names'];
         $list = [];
-        foreach (config('virtual_labs.labs', []) as $subject => $labs) {
+        foreach ($settings['labs'] as $subject => $labs) {
             foreach ($labs as $id => $lab) {
                 if (!is_file($source.'/'.$lab['htmlFile'])) continue;
                 $list[] = [

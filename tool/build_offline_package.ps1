@@ -246,8 +246,14 @@ try {
         $destination = Join-Path $stagePath ($relative.Replace('/', '\'))
         $url = Get-FileUrl $baseUri ([string] $file.url)
         $cachedFile = Join-Path $appContentRoot ($relative.Replace('/', '\'))
+        # The previous installer build's content (offline_media\..., offline_labs\...).
+        $builtFile = Join-Path $repoRoot ('offline_' + $relative.Replace('/', '\'))
         if (Copy-VerifiedFile $cachedFile $destination $file.sha256 ([long] $file.size)) {
             Write-Host "Reusing verified downloaded content: $relative"
+        } elseif (Copy-VerifiedFile $builtFile $destination $file.sha256 ([long] $file.size)) {
+            Write-Host "Reusing verified content from the last installer build: $relative"
+        } elseif (Copy-VerifiedFile (Join-Path $appContentRoot ('pending-content-update\' + $relative.Replace('/', '\'))) $destination $file.sha256 ([long] $file.size)) {
+            Write-Host "Reusing verified content from the app's unfinished update: $relative"
         } else {
             Write-Host "Downloading $relative"
             Receive-VerifiedFile $url $destination $file.sha256 ([long] $file.size)
