@@ -151,6 +151,25 @@ function Copy-VerifiedFile([string] $Source, [string] $Destination, [string] $Ha
     return $true
 }
 
+# Builds of other versions that didn't finish, newest first. Live moves to a
+# new version whenever content changes, and most files stay the same.
+$earlierStages = @()
+function Move-FromEarlierStage([string] $Relative, [string] $Destination, [string] $Hash, [long] $Size) {
+    foreach ($stage in $script:earlierStages) {
+        $source = Join-Path $stage ($Relative.Replace('/', '\'))
+        if (-not (Test-Path -LiteralPath $source)) { continue }
+        $item = Get-Item -LiteralPath $source
+        if ($item.Length -ne $Size -or
+            (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $Hash.ToUpperInvariant()) {
+            continue
+        }
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Destination) | Out-Null
+        Move-Item -LiteralPath $source -Destination $Destination -Force
+        return $true
+    }
+    return $false
+}
+
 function Assert-SqliteDatabase([string] $Path) {
     $stream = [System.IO.File]::OpenRead($Path)
     try {
@@ -225,6 +244,9 @@ try {
         New-Item -ItemType Directory -Force -Path $stagePath | Out-Null
     }
     [System.IO.File]::WriteAllText($stageVersion, [string] $manifest.version)
+    $script:earlierStages = @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Directory -Filter 'zed-offline-*' |
+        Where-Object { $_.FullName -ne (Get-Item -LiteralPath $stagePath).FullName } |
+        Sort-Object LastWriteTime -Descending | ForEach-Object { $_.FullName })
     $databaseStage = Join-Path $stagePath "content.db"
     $dbUrl = Get-FileUrl $baseUri $manifest.database.path
     $appContentRoot = Join-Path $env:APPDATA "ZICTA\zedElearning Offline"
@@ -254,6 +276,8 @@ try {
             Write-Host "Reusing verified content from the last installer build: $relative"
         } elseif (Copy-VerifiedFile (Join-Path $appContentRoot ('pending-content-update\' + $relative.Replace('/', '\'))) $destination $file.sha256 ([long] $file.size)) {
             Write-Host "Reusing verified content from the app's unfinished update: $relative"
+        } elseif (Move-FromEarlierStage $relative $destination $file.sha256 ([long] $file.size)) {
+            Write-Host "Reusing verified content from an earlier, unfinished build: $relative"
         } else {
             Write-Host "Downloading $relative"
             Receive-VerifiedFile $url $destination $file.sha256 ([long] $file.size)
@@ -315,6 +339,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed to create the installer." }
     if (Test-Path -LiteralPath $stagePath) {
         Remove-Item -LiteralPath $stagePath -Recurse -Force
+    }
+    foreach ($stage in $script:earlierStages) {
+        Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
     }
     Write-Host "Installer created in $outputPath"
 } finally {
