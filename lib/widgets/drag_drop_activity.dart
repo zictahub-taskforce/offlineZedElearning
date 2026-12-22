@@ -249,10 +249,12 @@ class _DragDropActivityState extends State<DragDropActivity> {
                                 key: ValueKey('dragdrop-region-$index'),
                                 duration: const Duration(milliseconds: 120),
                                 alignment: Alignment.center,
+                                // Solid, as on the website: the picture under
+                                // a space shows its answer.
                                 decoration: BoxDecoration(
-                                  color: piece == null
-                                      ? const Color(0x3356A8F5)
-                                      : Colors.white.withValues(alpha: .92),
+                                  color: candidates.isNotEmpty
+                                      ? const Color(0xFFE8F5E9)
+                                      : Colors.white,
                                   border: Border.all(
                                     color: candidates.isNotEmpty
                                         ? Brand.success
@@ -261,12 +263,19 @@ class _DragDropActivityState extends State<DragDropActivity> {
                                   ),
                                 ),
                                 child: piece == null
-                                    ? Text(
-                                        '${index + 1}',
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontWeight: FontWeight.w800,
-                                          shadows: [Shadow(blurRadius: 4)],
+                                    ? Align(
+                                        alignment: Alignment.topLeft,
+                                        child: Padding(
+                                          padding: const EdgeInsets.all(3),
+                                          child: Text(
+                                            '${index + 1}',
+                                            style: const TextStyle(
+                                              color: Color(0xFF1976D2),
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w800,
+                                              height: 1,
+                                            ),
+                                          ),
                                         ),
                                       )
                                     : Draggable<int>(
