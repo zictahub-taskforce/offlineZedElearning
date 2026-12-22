@@ -11,6 +11,7 @@ import 'package:window_manager/window_manager.dart';
 
 import '/data/content_repository.dart';
 import '/data/content_updates.dart';
+import '/data/error_log.dart';
 import '/data/labs.dart';
 import '/data/learner_store.dart';
 import '/data/local_media.dart';
@@ -22,6 +23,7 @@ import 'theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await ErrorLog.start();
   await _openWindow();
   try {
     await preferNewInstallerContent();
@@ -31,6 +33,7 @@ Future<void> main() async {
   } on Object catch (e, stack) {
     // Say what went wrong rather than leaving a blank window.
     debugPrint('$e\n$stack');
+    ErrorLog.write('Could not open', e, stack);
     runApp(
       MaterialApp(
         theme: buildTheme(),

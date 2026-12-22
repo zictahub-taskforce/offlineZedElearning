@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '/data/error_log.dart';
 import '/app_constants.dart';
 import '/data/local_media.dart';
 import '/data/models.dart';
@@ -72,6 +73,7 @@ class _LessonViewState extends State<_LessonView> {
   }
 
   void _goTo(int index) {
+    ErrorLog.screen('lesson ${lesson.id} part ${index + 1}');
     setState(() => _index = index);
     if (_scroll.hasClients) _scroll.jumpTo(0);
     _record();

@@ -16,8 +16,11 @@ DiskSpanning=yes
 DiskSliceSize=2100000000
 ArchitecturesInstallIn64BitMode=x64
 PrivilegesRequired=admin
-Compression=lzma2/ultra64
-SolidCompression=yes
+; Normal strength, not solid: Inno Setup 7.1 sometimes failed (LZMA_Encode
+; 0x8007054F) with ultra64 solid compression. The media is stored as it is
+; anyway, so this costs only a little size on the app and labs.
+Compression=lzma2/normal
+SolidCompression=no
 WizardStyle=modern
 UninstallDisplayIcon={app}\zedelearning_offline.exe
 

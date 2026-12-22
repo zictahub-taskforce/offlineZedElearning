@@ -240,6 +240,15 @@ position, so rebuild and ship the catalogue and files together.
   in `Session` count only published lessons). Republished content comes back
   with no new download.
 
+### Error log (`data/error_log.dart`)
+
+Every Dart error, every screen opened and every lesson part chosen are
+appended to `errors.log` in the app's data folder
+(`%APPDATA%\ZICTA\zedElearning Offline`). It restarts past 512 KB, keeping
+the previous one as `errors.old.log`. A crash inside the Flutter engine leaves
+no Dart error, but the last lines show where the learner was. Windows keeps a
+crash dump in `%LOCALAPPDATA%\CrashDumps` as well.
+
 ## Look and feel
 
 Colours and shapes copy the web platform (`elearning-v2-front-end`, branch

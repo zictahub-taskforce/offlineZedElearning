@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '/data/error_log.dart';
 import '/screens/assessment_screen.dart';
 import '/screens/content_update_screen.dart';
 import '/screens/home_screen.dart';
@@ -36,8 +37,10 @@ GoRouter buildRouter(Session session) {
     initialLocation: '/',
     refreshListenable: session,
     // Everything but the first screen belongs to a learner.
-    redirect: (_, state) =>
-        session.profile == null && state.uri.path != '/' ? '/' : null,
+    redirect: (_, state) {
+      ErrorLog.screen(state.uri.toString());
+      return session.profile == null && state.uri.path != '/' ? '/' : null;
+    },
     errorBuilder: (context, _) => Scaffold(
       body: EmptyState(
         image: 'error',
