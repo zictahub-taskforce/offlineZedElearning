@@ -79,6 +79,17 @@ void main() {
       final Object? answer = switch (q.type) {
         'fillintheblanksnew' => {for (final w in q.blanks) w.id: w.correct},
         'checklist' => q.correctOptions.toSet(),
+        // What a learner types: one of the accepted answers.
+        'shortanswer' => q.acceptedAnswers.firstOrNull,
+        // Every piece in its own space.
+        'draganddrop' => {
+          for (
+            var i = 0;
+            i < DragDropLayout.parse(q.selections).regions.length;
+            i++
+          )
+            i: i,
+        },
         // Must be reachable by clicking one of the options shown.
         'multiplechoice' =>
           q.options.where((o) => markAnswer(q, o).earned == 1).firstOrNull,
