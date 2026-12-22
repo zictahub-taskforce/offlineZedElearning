@@ -29,4 +29,68 @@ void main() {
       expect(colour.a, 1.0, reason: 'space ${index + 1} must be solid');
     }
   });
+
+  testWidgets('checking shows which pieces are right and which are wrong', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(900, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    Map<int, int>? answer;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: DragDropActivity(
+              image: '',
+              selections:
+                  '[{"x":10,"y":10,"width":120,"height":40},'
+                  '{"x":10,"y":80,"width":120,"height":40},'
+                  '{"x":10,"y":150,"width":120,"height":40}]',
+              showCheck: true,
+              onChanged: (placed) => answer = placed,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    Future<void> drop(int piece, int region) async {
+      final from = tester.getCenter(
+        find.byKey(ValueKey('dragdrop-piece-$piece')),
+      );
+      await tester.dragFrom(
+        from,
+        tester.getCenter(find.byKey(ValueKey('dragdrop-region-$region'))) -
+            from,
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await drop(0, 0); // right
+    await drop(1, 2); // wrong
+    await drop(2, 1); // wrong
+    await tester.tap(find.text('Check answers'));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('dragdrop-right-0')), findsOneWidget);
+    expect(find.byKey(const ValueKey('dragdrop-wrong-1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('dragdrop-wrong-2')), findsOneWidget);
+    expect(
+      find.textContaining('1 of 3 correct. 2 pieces are in the wrong place'),
+      findsOneWidget,
+    );
+
+    // Only the wrong ones go back, to try again.
+    await tester.tap(find.byKey(const ValueKey('dragdrop-retry')));
+    await tester.pumpAndSettle();
+    expect(answer, {0: 0});
+    expect(find.byKey(const ValueKey('dragdrop-wrong-1')), findsNothing);
+
+    await drop(1, 1);
+    await drop(2, 2);
+    await tester.tap(find.text('Check answers'));
+    await tester.pumpAndSettle();
+    expect(find.text('All 3 correct. Well done!'), findsOneWidget);
+    expect(find.byKey(const ValueKey('dragdrop-retry')), findsNothing);
+  });
 }

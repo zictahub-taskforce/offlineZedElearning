@@ -1,7 +1,9 @@
-import 'dart:typed_data';
+import 'dart:async';
+import 'dart:math' as math;
 import 'dart:convert';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '/app_constants.dart';
@@ -33,6 +35,8 @@ class DragDropActivity extends StatefulWidget {
   @override
   State<DragDropActivity> createState() => _DragDropActivityState();
 }
+
+const _wrong = Color(0xFFD32F2F);
 
 class _DragDropActivityState extends State<DragDropActivity> {
   late DragDropLayout _layout;
@@ -67,6 +71,7 @@ class _DragDropActivityState extends State<DragDropActivity> {
         _placements = Map.of(widget.initialPlacements);
         _checked = false;
         _pieces = const [];
+        _looks = null;
       });
       _preparePieces();
     } else if (oldWidget.initialPlacements != widget.initialPlacements) {
@@ -117,6 +122,7 @@ class _DragDropActivityState extends State<DragDropActivity> {
         }
         if (mounted && generation == _loadGeneration) {
           setState(() => _pieces = pieces);
+          unawaited(_groupPieces(pieces, generation));
         }
         return;
       }
@@ -161,6 +167,7 @@ class _DragDropActivityState extends State<DragDropActivity> {
       codec.dispose();
       if (mounted && generation == _loadGeneration) {
         setState(() => _pieces = pieces);
+        unawaited(_groupPieces(pieces, generation));
       }
     } on Object {
       if (mounted && generation == _loadGeneration) {
@@ -173,6 +180,18 @@ class _DragDropActivityState extends State<DragDropActivity> {
     final next = Map<int, int>.of(_placements);
     next.removeWhere((_, value) => value == piece);
     next[region] = piece;
+    // Pieces that look the same (three cut-outs of "TRUE") are the same
+    // answer. Swap the dropped one for this space's own piece, wherever that
+    // is: nothing visible changes, and marking by space stays fair.
+    if (piece != region && _alike(piece, region)) {
+      next.updateAll(
+        (_, value) => value == piece
+            ? region
+            : value == region
+            ? piece
+            : value,
+      );
+    }
     setState(() {
       _placements = next;
       _checked = false;
@@ -180,8 +199,54 @@ class _DragDropActivityState extends State<DragDropActivity> {
     widget.onChanged?.call(Map.of(next));
   }
 
-  int get _correctCount =>
-      _placements.entries.where((entry) => entry.key == entry.value).length;
+  void _returnWrongPieces() {
+    final next = Map<int, int>.of(_placements)
+      ..removeWhere((region, piece) => !_fits(piece, region));
+    setState(() {
+      _placements = next;
+      _checked = false;
+    });
+    widget.onChanged?.call(Map.of(next));
+  }
+
+  /// Which pieces show the same thing, by group; null until worked out.
+  List<int>? _looks;
+
+  bool _alike(int a, int b) {
+    final looks = _looks;
+    return looks != null &&
+        a < looks.length &&
+        b < looks.length &&
+        looks[a] == looks[b];
+  }
+
+  Future<void> _groupPieces(List<Uint8List?> pieces, int generation) async {
+    final prints = <PieceFingerprint?>[];
+    for (final bytes in pieces) {
+      prints.add(bytes == null ? null : await pieceFingerprint(bytes));
+    }
+    if (!mounted || generation != _loadGeneration) return;
+    _looks = groupAlike(prints);
+    // Pieces placed before this was worked out, or saved earlier: give each
+    // space showing its own answer its own piece, so marking by space agrees.
+    final tidy = _placements.map(
+      (region, piece) =>
+          MapEntry(region, _fits(piece, region) ? region : piece),
+    );
+    if (tidy.values.toSet().length == tidy.length &&
+        !mapEquals(tidy, _placements)) {
+      setState(() => _placements = tidy);
+      widget.onChanged?.call(Map.of(tidy));
+    }
+  }
+
+  /// The piece shows this space's answer: it is the space's own piece, or
+  /// looks just like it.
+  bool _fits(int piece, int region) => piece == region || _alike(piece, region);
+
+  int get _correctCount => _placements.entries
+      .where((entry) => _fits(entry.value, entry.key))
+      .length;
 
   @override
   Widget build(BuildContext context) {
@@ -245,7 +310,18 @@ class _DragDropActivityState extends State<DragDropActivity> {
                                 _place(index, details.data),
                             builder: (context, candidates, rejected) {
                               final piece = _placements[index];
-                              return AnimatedContainer(
+                              // After Check answers: is this space right?
+                              final verdict = _checked && piece != null
+                                  ? _fits(piece, index)
+                                  : null;
+                              final colour = candidates.isNotEmpty
+                                  ? Brand.success
+                                  : switch (verdict) {
+                                      true => Brand.success,
+                                      false => _wrong,
+                                      null => const Color(0xFF1976D2),
+                                    };
+                              final space = AnimatedContainer(
                                 key: ValueKey('dragdrop-region-$index'),
                                 duration: const Duration(milliseconds: 120),
                                 alignment: Alignment.center,
@@ -256,10 +332,11 @@ class _DragDropActivityState extends State<DragDropActivity> {
                                       ? const Color(0xFFE8F5E9)
                                       : Colors.white,
                                   border: Border.all(
-                                    color: candidates.isNotEmpty
-                                        ? Brand.success
-                                        : const Color(0xFF1976D2),
-                                    width: candidates.isNotEmpty ? 3 : 2,
+                                    color: colour,
+                                    width:
+                                        candidates.isNotEmpty || verdict != null
+                                        ? 3
+                                        : 2,
                                   ),
                                 ),
                                 child: piece == null
@@ -303,6 +380,23 @@ class _DragDropActivityState extends State<DragDropActivity> {
                                           fit: BoxFit.fill,
                                         ),
                                       ),
+                              );
+                              if (verdict == null) return space;
+                              return Stack(
+                                clipBehavior: Clip.none,
+                                children: [
+                                  Positioned.fill(child: space),
+                                  Positioned(
+                                    right: -9,
+                                    top: -9,
+                                    child: _Badge(
+                                      key: ValueKey(
+                                        'dragdrop-${verdict ? 'right' : 'wrong'}-$index',
+                                      ),
+                                      right: verdict,
+                                    ),
+                                  ),
+                                ],
                               );
                             },
                           ),
@@ -366,18 +460,19 @@ class _DragDropActivityState extends State<DragDropActivity> {
                 icon: const Icon(Icons.check),
                 label: const Text('Check answers'),
               ),
-            if (widget.showCheck && _checked)
-              Text(
-                '$_correctCount of ${regions.length} correct',
-                style: TextStyle(
-                  color: _correctCount == regions.length
-                      ? Brand.success
-                      : Brand.amber,
-                  fontWeight: FontWeight.w700,
-                ),
+            if (widget.showCheck && _checked && _correctCount < regions.length)
+              OutlinedButton.icon(
+                key: const ValueKey('dragdrop-retry'),
+                onPressed: _returnWrongPieces,
+                icon: const Icon(Icons.undo, size: 18),
+                label: const Text('Try the wrong ones again'),
               ),
           ],
         ),
+        if (widget.showCheck && _checked) ...[
+          const SizedBox(height: 10),
+          _Feedback(correct: _correctCount, total: regions.length),
+        ],
       ],
     );
   }
@@ -436,4 +531,221 @@ class _DragDropActivityState extends State<DragDropActivity> {
       ),
     );
   }
+}
+
+class _Badge extends StatelessWidget {
+  const _Badge({super.key, required this.right});
+
+  final bool right;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: 22,
+    height: 22,
+    decoration: BoxDecoration(
+      color: right ? Brand.success : _wrong,
+      shape: BoxShape.circle,
+      border: Border.all(color: Colors.white, width: 2),
+    ),
+    child: Icon(
+      right ? Icons.check : Icons.close,
+      size: 13,
+      color: Colors.white,
+    ),
+  );
+}
+
+class _Feedback extends StatelessWidget {
+  const _Feedback({required this.correct, required this.total});
+
+  final int correct;
+  final int total;
+
+  @override
+  Widget build(BuildContext context) {
+    final all = correct == total;
+    final wrong = total - correct;
+    return Container(
+      key: const ValueKey('dragdrop-feedback'),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: all ? const Color(0xFFE7F8F0) : const Color(0xFFFDECEA),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: all ? Brand.success : _wrong),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            all ? Icons.check_circle : Icons.info_outline,
+            color: all ? Brand.success : _wrong,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              all
+                  ? 'All $total correct. Well done!'
+                  : '$correct of $total correct. '
+                        '$wrong ${wrong == 1 ? 'piece is' : 'pieces are'} in the '
+                        'wrong place, marked with a red cross. Move '
+                        '${wrong == 1 ? 'it' : 'them'} and check again.',
+              style: TextStyle(
+                color: all ? const Color(0xFF1B5E20) : const Color(0xFF8E1B1B),
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// What a piece shows: where its ink is, ignoring the white around it and the
+/// box's edges, so pieces cut from different boxes can be compared, and its
+/// average colour.
+class PieceFingerprint {
+  PieceFingerprint._(
+    this._ink,
+    this._width,
+    this.left,
+    this.top,
+    this.right,
+    this.bottom,
+    this.colour,
+  );
+
+  final List<bool> _ink;
+  final int _width;
+  final int left, top, right, bottom;
+
+  /// Average red, green and blue of everything that isn't near-white.
+  final (double, double, double) colour;
+
+  int get inkWidth => right - left + 1;
+  int get inkHeight => bottom - top + 1;
+  double get shape => inkWidth / inkHeight;
+
+  /// Ink at a point given as a fraction of the ink's box.
+  bool at(double x, double y) =>
+      _ink[(top + (y * inkHeight).floor().clamp(0, inkHeight - 1)) * _width +
+          left +
+          (x * inkWidth).floor().clamp(0, inkWidth - 1)];
+}
+
+Future<PieceFingerprint?> pieceFingerprint(Uint8List png) async {
+  try {
+    final codec = await ui.instantiateImageCodec(png);
+    final frame = await codec.getNextFrame();
+    final image = frame.image;
+    final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+    final width = image.width, height = image.height;
+    image.dispose();
+    codec.dispose();
+    if (data == null) return null;
+    final ink = List<bool>.filled(width * height, false);
+    var red = 0.0, green = 0.0, blue = 0.0, coloured = 0;
+    // Skip a thin band at the edges, where table lines get caught.
+    final edgeX = (width * .06).ceil(), edgeY = (height * .08).ceil();
+    var left = width, top = height, right = -1, bottom = -1;
+    for (var y = edgeY; y < height - edgeY; y++) {
+      for (var x = edgeX; x < width - edgeX; x++) {
+        final i = (y * width + x) * 4;
+        if (data.getUint8(i + 3) < 64) continue;
+        final r = data.getUint8(i), g = data.getUint8(i + 1);
+        final b = data.getUint8(i + 2);
+        if (r + g + b < 3 * 235) {
+          red += r;
+          green += g;
+          blue += b;
+          coloured++;
+        }
+        if ((r * 3 + g * 6 + b) ~/ 10 >= 128) continue;
+        ink[y * width + x] = true;
+        if (x < left) left = x;
+        if (x > right) right = x;
+        if (y < top) top = y;
+        if (y > bottom) bottom = y;
+      }
+    }
+    if (right < 0) return null; // blank: nothing to compare
+    return PieceFingerprint._(ink, width, left, top, right, bottom, (
+      red / coloured,
+      green / coloured,
+      blue / coloured,
+    ));
+  } on Object {
+    return null;
+  }
+}
+
+/// True when two pieces show the same thing, such as three cut-outs of
+/// "TRUE". Strict on purpose: matching two different answers would mark a
+/// wrong answer right, while missing a match only keeps the usual marking.
+/// They must have the same shape and colour and match cell for cell, allowing
+/// a pixel's shift. Tuned on the published activities: the closest different
+/// pieces ("Ca" and "Cu", or O and C atoms) always differ in some cell.
+bool piecesLookAlike(PieceFingerprint a, PieceFingerprint b) {
+  final ratio = a.shape / b.shape;
+  if (ratio < .9 || ratio > 1 / .9) return false; // a long word and a short one
+  final (ar, ag, ab) = a.colour;
+  final (br, bg, bb) = b.colour;
+  final colour = math.sqrt(
+    (ar - br) * (ar - br) + (ag - bg) * (ag - bg) + (ab - bb) * (ab - bb),
+  );
+  if (colour > 60) return false; // a red H and a green H
+  return _unmatchedCells(a, b, 24) == 0 && _unmatchedCells(a, b, 32) <= 5;
+}
+
+/// Cells with ink in one piece and none near it in the other, on a grid
+/// [rows] high.
+int _unmatchedCells(PieceFingerprint a, PieceFingerprint b, int rows) {
+  final columns = math.max(6, (rows * (a.shape + b.shape) / 2).round());
+  List<List<bool>> grid(PieceFingerprint f) => [
+    for (var row = 0; row < rows; row++)
+      [
+        for (var column = 0; column < columns; column++)
+          f.at((column + .5) / columns, (row + .5) / rows),
+      ],
+  ];
+  final ga = grid(a), gb = grid(b);
+  bool ink(List<List<bool>> g, int column, int row) =>
+      column >= 0 &&
+      column < columns &&
+      row >= 0 &&
+      row < rows &&
+      g[row][column];
+  bool unmatched(List<List<bool>> f, List<List<bool>> g, int column, int row) {
+    if (!ink(f, column, row)) return false;
+    for (var dy = -1; dy <= 1; dy++) {
+      for (var dx = -1; dx <= 1; dx++) {
+        if (ink(g, column + dx, row + dy)) return false;
+      }
+    }
+    return true;
+  }
+
+  var count = 0;
+  for (var row = 0; row < rows; row++) {
+    for (var column = 0; column < columns; column++) {
+      if (unmatched(ga, gb, column, row) || unmatched(gb, ga, column, row)) {
+        count++;
+      }
+    }
+  }
+  return count;
+}
+
+/// Puts pieces that look alike in the same group.
+List<int> groupAlike(List<PieceFingerprint?> prints) {
+  final groups = List<int>.generate(prints.length, (i) => i);
+  for (var a = 0; a < prints.length; a++) {
+    for (var b = 0; b < a; b++) {
+      final pa = prints[a], pb = prints[b];
+      if (pa != null && pb != null && piecesLookAlike(pa, pb)) {
+        groups[a] = groups[b];
+        break;
+      }
+    }
+  }
+  return groups;
 }
