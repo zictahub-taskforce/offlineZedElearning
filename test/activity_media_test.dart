@@ -66,7 +66,7 @@ void main() {
                 image: 'main_image_legacy.png',
                 images: jsonEncode(['main_image_legacy.png']),
                 selections: const {
-                  'canvasW': 600,
+                  'canvasW': 600, 
                   'canvasH': 600,
                   'rects': [
                     {'x': 0, 'y': 0, 'width': 60, 'height': 60},
